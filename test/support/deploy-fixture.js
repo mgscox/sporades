@@ -1,3 +1,4 @@
+import { getAvailablePort } from "./available-port.js";
 import { waitForProcessJson } from './process-json.js';
 import { waitForHttp } from "./http-readiness.js";
 import { preservedDeployFilePath } from "../../dist/deploy-files.js";
@@ -716,21 +717,6 @@ function int32(value) {
   buffer.writeInt32BE(value, 0);
   return buffer;
 }
-
-
-async function getAvailablePort() {
-  const server = createServer();
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  const port = address.port;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
-
-
 
 
 function waitForJsonStdoutLine(child) { return waitForProcessJson(child, { label: "Server bundle" }); }
