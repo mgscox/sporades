@@ -79,7 +79,8 @@ checks exercise guard, reporting, version preparation and retries
 without npm publishing permissions. Issue releases record the issue and bump in
 the release commit so reruns reuse the same tag, and report success/failure on
 the issue. A token tag push cannot start a second workflow, so preparation and
-publication both stay in `publish.yml`.
+publication both stay in `publish.yml`. A version that was prepared but never
+reached npm is released again from main instead of being bumped past.
 See [npm publishing setup and recovery](npm-publishing.md).
 
 For explicit interactive local publishing, `npm run package` remains available from a

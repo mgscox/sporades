@@ -10,7 +10,8 @@ body:
         apply exactly one label: release:patch, release:minor, or release:major.
         That label is the release authorization. The dropdown does not apply labels.
         Keep ready-for-human so office agents do not pick up this issue.
-        Use one issue per release; retry a failed run with its existing tag.
+        Use one issue per release. Retry a transient failure by re-running it; after
+        merging a fix, open a new issue. A version that never reached npm is re-used.
   - type: dropdown
     id: bump
     attributes:

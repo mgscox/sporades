@@ -43,6 +43,7 @@ comment; other labels only produce a workflow notice.
 Guard checks the original event sender (not the person clicking rerun), including
 an API permission check for administrators other than mgscox, and fetches the
 current issue state/labels. Prepare rechecks this authorization, checks out main,
+decides the version (see [Which version a request releases](#which-version-a-request-releases)),
 and calls the same `scripts/package.mjs --ci-publish` preparation used locally.
 It atomically pushes the release commit and annotated tag with `GITHUB_TOKEN`.
 Main branch rules must allow that push, as for generated-artifacts automation;
@@ -61,6 +62,30 @@ release identity/main-ancestry validation and the checkout SHA in the run log;
 registry verification matches the exact tested tarball. The manager's first
 labelled release acceptance should inspect the live provenance as well as the
 reported tag and npm version. Manual tag-triggered runs retain tag event identity.
+
+### Which version a request releases
+
+The version is bumped only when the last one reached npm. Preparation asks the
+registry whether the version in main's `package.json` exists:
+
+- **Published**: the requested bump applies. Its tag never moves again.
+- **Newer than npm's latest but not published** (an earlier release failed after
+  preparation): the same version is released again from current main. If the
+  requested bump of the latest published version is higher, that version is used
+  instead: after a failed 0.9.55 patch, a patch request releases 0.9.55 and a
+  minor request releases 0.10.0.
+- **Registry unavailable or any other error**: preparation stops.
+
+Releasing a version again adds a new `Release vX.Y.Z` commit, regenerates that
+version's section of `CHANGES.md` from the release tag before it, and moves the
+annotated tag to the new commit. Preparation refuses unless the tag it replaces
+is the one an earlier preparation made on main. It asks the registry again just
+before pushing, and the atomic push replaces only that exact tag, never rewriting
+main. The publish job also checks, right before uploading, that the tag still
+targets the commit it tested, so a late run of the failed attempt cannot publish.
+
+A clone that fetched the earlier tag reports `would clobber existing tag`; update
+it with `git fetch --tags --force origin`.
 
 The local fallback remains:
 
@@ -127,8 +152,11 @@ commit. Rerunning preparation finds that commit on main and reuses its annotated
 tag, even if main has advanced; it never bumps again for that issue. Do not change
 the bump label to recover. If preparation failed before the atomic push, a rerun
 can prepare again. Missing/mismatched tags or duplicate issue commits fail for
-manual inspection. Do not delete or move a published tag. If source changes are required,
-merge the fix and prepare a new patch release with a new issue.
+manual inspection. If source changes are required, merge the fix and request the
+release again with a new issue, then close the failed one: retrying the failed
+issue would only release its original commit. The unpublished version is
+[released again](#which-version-a-request-releases) and the workflow moves its tag.
+Never delete or move a tag by hand, and never move the tag of a published version.
 
 If the publish step succeeded but a later verification failed, first check
 `npm view sporades@X.Y.Z version dist.integrity dist.attestations --json`.
