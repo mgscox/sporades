@@ -258,6 +258,45 @@ app tables and ACLs can store stable references; it must not expose filesystem
 locations, object keys, Object buckets, MinIO connection details, or generated
 runtime read URLs as storage locations.
 
+### File read responses
+
+Both File routes answer `GET` and `HEAD`. They stream from the configured storage,
+so memory use does not grow with File size, and a client that disconnects ends
+the storage read. `HEAD` returns the headers of the full `GET` without a body.
+Access checks, expiry, revocation and version matching apply equally to every
+method and range; a refused request is the same `404` with or without `Range`.
+
+Responses carry `Accept-Ranges: bytes` and an exact `Content-Length`, which lets
+browsers seek in audio and video:
+
+| Request | Response |
+| --- | --- |
+| No `Range` | `200` with the whole File |
+| `Range: bytes=0-99`, `bytes=100-` or `bytes=-100` | `206` with `Content-Range` and those bytes; an end past the File is shortened |
+| A range that starts at or past the end, or `bytes=-0` | `416` with `Content-Range: bytes */<size>` |
+| A malformed header, another unit, or several ranges | `200` with the whole File |
+| Any `If-Range` | `200` with the whole File |
+
+The routes send no `ETag` or `Last-Modified`. The `v` parameter already pins one
+immutable File version, so ranges from the same URL always belong together.
+
+Only passive media is served with its own `Content-Type`. Every other type,
+including HTML, SVG, XML and PDF, is `application/octet-stream`:
+
+| Kind | Types served |
+| --- | --- |
+| Text | `text/plain` |
+| Images | `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/avif`, `image/bmp` |
+| Audio | `audio/mpeg`, `audio/mp4`, `audio/aac`, `audio/ogg`, `audio/wav`, `audio/flac`, `audio/webm` |
+| Video | `video/mp4`, `video/webm` |
+
+Common aliases map to these: for example `audio/mp3` is served as `audio/mpeg`,
+`audio/x-m4a` as `audio/mp4`, `audio/x-wav` as `audio/wav` and `audio/opus` as
+`audio/ogg`. The type comes from the upload metadata, not from the bytes.
+
+Uploads are still held in memory while they are received, up to
+`files.maxSizeBytes`.
+
 ## App Messages
 
 Use app messages for ephemeral real-time events, such as typing indicators or

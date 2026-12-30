@@ -172,15 +172,15 @@ test("private File Bearer admission is explicit, scoped, provenance-aware, and l
     });
     assert.equal((await fetch(fileUrl, { headers: { authorization: `Bearer ${allowed.token}` } })).status, 401);
     assert.equal((await fetch(fileUrl, { headers: { authorization: `Bearer ${rotated.token}` } })).status, 200);
-    const originalReadFileVersion = database.fileStorage.readFileVersion.bind(database.fileStorage);
+    const originalOpenStream = database.fileStorage.openFileVersionStream.bind(database.fileStorage);
     let admittedReadResolve;
     let releaseRead;
     const admittedRead = new Promise((resolve) => { admittedReadResolve = resolve; });
     const readRelease = new Promise((resolve) => { releaseRead = resolve; });
-    database.fileStorage.readFileVersion = async (input) => {
+    database.fileStorage.openFileVersionStream = async (input) => {
       admittedReadResolve();
       await readRelease;
-      return originalReadFileVersion(input);
+      return originalOpenStream(input);
     };
     const inFlightResponse = fetch(fileUrl, { headers: { authorization: `Bearer ${rotated.token}` } });
     await admittedRead;
@@ -189,7 +189,7 @@ test("private File Bearer admission is explicit, scoped, provenance-aware, and l
     const admittedBeforeRevocation = await inFlightResponse;
     assert.equal(admittedBeforeRevocation.status, 200);
     assert.equal(await admittedBeforeRevocation.text(), "private canary");
-    database.fileStorage.readFileVersion = originalReadFileVersion;
+    database.fileStorage.openFileVersionStream = originalOpenStream;
     assert.equal((await fetch(fileUrl, { headers: { authorization: `Bearer ${rotated.token}` } })).status, 401);
 
     const expiring = await manage(database, owner, sessionToken, "accessKeys.issue", {

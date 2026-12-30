@@ -1439,6 +1439,13 @@ test("a generated server bundle admits an explicitly scoped Access key to privat
       assert.equal(response.status, 200);
       assert.equal(await response.text(), "bundle bytes");
       assert.equal(response.headers.get("cache-control"), "private, no-store");
+      const partial = await fetch(privateUrl, { headers: { authorization: `Bearer ${issued.data.token}`, range: "bytes=7-" } });
+      assert.equal(partial.status, 206);
+      assert.equal(partial.headers.get("content-range"), "bytes 7-11/12");
+      assert.equal(await partial.text(), "bytes");
+      const head = await fetch(privateUrl, { method: "HEAD", headers: { authorization: `Bearer ${issued.data.token}` } });
+      assert.equal(head.status, 200);
+      assert.equal(head.headers.get("content-length"), "12");
 
       const malformed = await fetch(privateUrl, { headers: { authorization: "Bearer malformed" } });
       assert.equal(malformed.status, 401);
