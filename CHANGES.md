@@ -1,5 +1,17 @@
 # Changes
 
+## v0.9.55 - 2026-12-30
+
+Changes since v0.9.54.
+
+### 🔧 Improvements
+
+- Regenerate dist and bin [skip ci] (ec950aac).
+
+### 📝 Documentation
+
+- Serve File reads as streamed, seekable responses (#428) (b1aa5360).
+
 ## v0.9.54 - 2026-11-16
 
 Changes since v0.9.53.

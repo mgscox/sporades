@@ -175,7 +175,7 @@
       "tsconfig.json",
       "tsconfig.runtime.json"
     ],
-    "digest": "df58f669c023b844a72dae8b0fe9319d69d2e3447266c9cdc6139980064d5c7f"
+    "digest": "1422e3875b639df0b3794a8f064864d98e7d843b8e5f6563d07a6468b9880031"
   },
   "outputs": {
     "files": [
@@ -779,6 +779,6 @@
       "dist/user-preferences-runtime.js.map",
       "monitoring/trace/inventory-contract.mjs"
     ],
-    "digest": "6c20cc9e79d7d1ad8601bf76ad8c37ed43a39b51d59b26a37ed0974897caca10"
+    "digest": "8436f66f502a71153d56ee656da23955bdfb5d3ff9c2ad5f70e2cd36d6abccad"
   }
 }
