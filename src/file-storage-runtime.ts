@@ -136,6 +136,7 @@ const nodeCryptoModule = process.getBuiltinModule("node:crypto");
 type LooseRecord = Record<string, any>;
 type RuntimeConfig = LooseRecord;
 type RuntimeEnv = Record<string, string | undefined>;
+type FileByteRange = { start: number; end: number };
 type S3RequestResult = {
   statusCode: number;
   headers: IncomingHttpHeaders | LooseRecord;
@@ -176,9 +177,14 @@ export function createLocalFileStorageAdapter({ storagePath }: { storagePath: st
       const { readFile } = await import("node:fs/promises");
       return await readFile(localFileVersionPath(storagePath, fileId, version));
     },
-    async openFileVersionStream({ fileId, version }: { fileId: string; version: string | number }) {
+    async statFileVersion({ fileId, version }: { fileId: string; version: string | number }) {
+      const { stat } = await import("node:fs/promises");
+      return { size: (await stat(localFileVersionPath(storagePath, fileId, version))).size };
+    },
+    // `range` is inclusive at both ends and must lie within the stored bytes.
+    async openFileVersionStream({ fileId, version, range }: { fileId: string; version: string | number; range?: FileByteRange }) {
       const { createReadStream } = await import("node:fs");
-      const stream = createReadStream(localFileVersionPath(storagePath, fileId, version));
+      const stream = createReadStream(localFileVersionPath(storagePath, fileId, version), range);
       await new Promise<void>((resolve, reject) => {
         const cleanup = () => {
           stream.removeListener("open", opened);
@@ -300,10 +306,29 @@ export function createS3CompatibleFileStorageAdapter({
       }
       return result.body;
     },
-    async openFileVersionStream({ fileId, version }: { fileId: string; version: string | number }) {
+    async statFileVersion({ fileId, version }: { fileId: string; version: string | number }) {
+      const result = await s3Request(config, {
+        method: "HEAD",
+        key: s3ObjectKey(isolatedNamespace, fileId, version),
+      });
+      if (result.statusCode === 404) {
+        throw s3ObjectNotFoundError();
+      }
+      if (result.statusCode < 200 || result.statusCode >= 300) {
+        throw new Error(`S3-compatible file stat failed with HTTP ${result.statusCode}.`);
+      }
+      const contentLength = result.headers["content-length"];
+      if (!/^\d+$/.test(contentLength ?? "")) {
+        throw new Error("S3-compatible file stat returned no object size.");
+      }
+      return { size: Number(contentLength) };
+    },
+    // `range` is inclusive at both ends and must lie within the stored bytes.
+    async openFileVersionStream({ fileId, version, range }: { fileId: string; version: string | number; range?: FileByteRange }) {
       const response = await s3RequestStream(config, {
         method: "GET",
         key: s3ObjectKey(isolatedNamespace, fileId, version),
+        range,
       });
       if (response.statusCode === 404) {
         response.resume();
@@ -312,6 +337,11 @@ export function createS3CompatibleFileStorageAdapter({
       if ((response.statusCode ?? 0) < 200 || (response.statusCode ?? 0) >= 300) {
         response.resume();
         throw new Error(`S3-compatible file read failed with HTTP ${response.statusCode ?? 0}.`);
+      }
+      // A service that ignores Range answers 200 with the whole object. Never relabel those bytes.
+      if (range && (response.statusCode !== 206 || !response.headers["content-range"]?.startsWith(`bytes ${range.start}-${range.end}/`))) {
+        response.destroy();
+        throw new Error("S3-compatible file storage did not return the requested byte range.");
       }
       return response;
     },
@@ -408,7 +438,7 @@ async function s3Request(
 
 async function s3RequestStream(
   config: { endpoint: string; bucket: string; region: string; accessKey: string; secretKey: string },
-  { method, key = null }: { method: string; key: string | null },
+  { method, key = null, range }: { method: string; key: string | null; range?: FileByteRange },
 ): Promise<IncomingMessage> {
   const endpoint = new URL(config.endpoint);
   const isHttps = endpoint.protocol === "https:";
@@ -418,7 +448,7 @@ async function s3RequestStream(
   const date = amzDate.slice(0, 8);
   const pathname = s3CanonicalPath(endpoint.pathname, config.bucket, key);
   const payloadHash = s3Sha256Hex(payload);
-  const headers = s3SignedHeaders({ "host": endpoint.host, "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate });
+  const headers = s3SignedHeaders({ "host": endpoint.host, "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate, ...(range ? { range: `bytes=${range.start}-${range.end}` } : {}) });
   headers.authorization = s3Signature({ method, pathname, query: "", headers, payloadHash, accessKey: config.accessKey, secretKey: config.secretKey, region: config.region, date, amzDate });
   return await new Promise<IncomingMessage>((resolve, reject) => {
     const request = transport.request({ protocol: endpoint.protocol, hostname: endpoint.hostname, port: endpoint.port || undefined, method, path: `${pathname}${endpoint.search}`, headers: { ...headers, "content-length": 0 } }, resolve);
@@ -645,6 +675,7 @@ export function contentTypeForFile(type: any) {
     return "application/octet-stream";
   }
   const normalized = type.split(";")[0].trim().toLowerCase();
+  // Only passive types belong here: nothing a browser can run as a document (HTML, SVG, XML, PDF).
   const safeInlineTypes = new Set([
     "text/plain",
     "image/png",
@@ -653,8 +684,31 @@ export function contentTypeForFile(type: any) {
     "image/webp",
     "image/avif",
     "image/bmp",
+    "audio/mpeg",
+    "audio/mp4",
+    "audio/aac",
+    "audio/ogg",
+    "audio/wav",
+    "audio/flac",
+    "audio/webm",
+    "video/mp4",
+    "video/webm",
   ]);
-  return safeInlineTypes.has(normalized) ? normalized : "application/octet-stream";
+  // Names browsers and operating systems give the same formats, served under the registered type.
+  const inlineTypeAliases = new Map([
+    ["audio/mp3", "audio/mpeg"],
+    ["audio/m4a", "audio/mp4"],
+    ["audio/x-m4a", "audio/mp4"],
+    ["audio/x-aac", "audio/aac"],
+    ["audio/opus", "audio/ogg"],
+    ["audio/wave", "audio/wav"],
+    ["audio/x-wav", "audio/wav"],
+    ["audio/vnd.wave", "audio/wav"],
+    ["audio/x-flac", "audio/flac"],
+    ["video/x-m4v", "video/mp4"],
+  ]);
+  const inlineType = inlineTypeAliases.get(normalized) ?? normalized;
+  return safeInlineTypes.has(inlineType) ? inlineType : "application/octet-stream";
 }
 
 export async function createPendingFileUpload(database: LooseRecord, auth: LooseRecord, message: LooseRecord) {

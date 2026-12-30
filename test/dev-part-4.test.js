@@ -2543,6 +2543,12 @@ test("sporades dev applies the safe MIME allowlist to private and public file UR
           expectedContentType: "image/png",
         },
         {
+          id: "mp3",
+          file: { name: "episode.mp3", type: "audio/mpeg", path: "/mime/episode.mp3" },
+          body: "mp3 bytes",
+          expectedContentType: "audio/mpeg",
+        },
+        {
           id: "html",
           file: { name: "page.html", type: "text/html", path: "/mime/page.html" },
           body: "<script>throw new Error('nope')</script>",
@@ -2600,6 +2606,13 @@ test("sporades dev applies the safe MIME allowlist to private and public file UR
         assert.equal(publicRead.status, 200);
         assert.equal(publicRead.headers.get("content-type"), testCase.expectedContentType);
         assert.equal(await publicRead.text(), testCase.body);
+
+        const publicRange = await fetch(new URL(publicUrl.data.publicUrl.url, started.data.url), { headers: { range: "bytes=1-3" } });
+        assert.equal(publicRange.status, 206);
+        assert.equal(await publicRange.text(), testCase.body.slice(1, 4));
+        const publicHead = await fetch(new URL(publicUrl.data.publicUrl.url, started.data.url), { method: "HEAD" });
+        assert.equal(publicHead.status, 200);
+        assert.equal(publicHead.headers.get("content-length"), String(Buffer.byteLength(testCase.body)));
       }
     } finally {
       socket?.close();

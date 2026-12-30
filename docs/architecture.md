@@ -524,7 +524,8 @@ The Capsule HTTP server handles:
 - `/__sporades/auth/...`: handles server-owned auth flows.
 - `/__sporades/uploads/<id>`: receives upload bytes.
 - `/__sporades/files/private/<id>`: serves private file reads.
-- `/__sporades/files/public/<id>`: serves public file URL reads.
+- `/__sporades/files/public/<id>`: serves public file URL reads. Both File read
+  routes stream from storage and answer `GET`, `HEAD` and single byte ranges.
 - custom Capsule endpoints declared with `endpoint()`.
 - `/__sporades/connection-token`: checks the optional current page connection
   token in `x-sporades-connection-token` for client transport recovery.

@@ -141,7 +141,7 @@ spans. No additional project setting or application import is required:
 | `sporades.file.private_url` | Resolve the current actor's private File URL |
 | `sporades.file.public_url.create` / `sporades.file.public_url.revoke` | Create or revoke a public File URL |
 | `sporades.file.delete` | Current-actor File metadata deletion |
-| `sporades.file.read` | Read File bytes through the selected storage adapter |
+| `sporades.file.read` | Size a stored File version and, for GET, open its byte stream |
 | `sporades.file.bytes.write` / `sporades.file.bytes.delete` | Write or remove version bytes, including compensation |
 | `sporades.file.stream` | Open an exact-version attachment storage stream |
 | `sporades.file.ingress.stage` | Stage and inspect admitted endpoint multipart ingress |
@@ -151,7 +151,7 @@ parented to its SERVER span. This budget is separate from database spans.
 Further operations still execute normally. These children follow local trace sampling;
 disabled telemetry, unsampled requests, background work and operations started
 after request completion create no children. The HTTP span covers streaming
-transfer time; `file.stream` measures opening the storage stream.
+transfer time; `file.read` and `file.stream` measure opening the storage stream.
 The sole authentication/File child attribute, `sporades.operation.outcome`, is one of `success`,
 `denied`, `error` or `cancelled`. Returned File rejections and recognized auth
 denials use `denied`; unexpected thrown failures use `error`. Active children

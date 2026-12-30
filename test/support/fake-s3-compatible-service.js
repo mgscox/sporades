@@ -1,7 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { createServer } from "node:http";
 
-export async function withFakeS3CompatibleService(fn) {
+export async function withFakeS3CompatibleService(fn, { ignoreRange = false } = {}) {
   const requests = [];
   const objects = new Map();
   let bucketCreated = false;
@@ -57,15 +57,22 @@ export async function withFakeS3CompatibleService(fn) {
       response.end();
       return;
     }
-    if (request.method === "GET") {
+    if (request.method === "GET" || request.method === "HEAD") {
       const stored = objects.get(objectKey);
       if (!stored) {
         response.writeHead(404);
         response.end();
         return;
       }
-      response.writeHead(200, { "content-type": "application/octet-stream" });
-      response.end(stored);
+      const range = ignoreRange ? null : /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? "");
+      if (range) {
+        const [start, end] = [Number(range[1]), Number(range[2])];
+        response.writeHead(206, { "content-type": "application/octet-stream", "content-range": `bytes ${start}-${end}/${stored.length}` });
+        response.end(stored.subarray(start, end + 1));
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/octet-stream", "content-length": stored.length });
+      response.end(request.method === "HEAD" ? undefined : stored);
       return;
     }
     if (request.method === "DELETE") {

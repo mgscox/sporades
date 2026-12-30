@@ -68,7 +68,7 @@ export function resolveTelemetryRoute(request: RequestLike, endpoints: readonly 
   const custom = endpoints.find((endpoint) => endpoint.method === method && endpoint.path === pathname);
   if (custom && /^\/[a-zA-Z0-9/_%.:-]{0,120}$/.test(custom.path)) return custom.path;
   if (builtinRoutes.some(([routeMethod, routePath]) => routeMethod === method && routePath === pathname)) return pathname;
-  if (method === "GET" && /^\/__sporades\/files\/private\/[^/]+$/.test(pathname)) return "/__sporades/files/private/:id";
+  if ((method === "GET" || method === "HEAD") && /^\/__sporades\/files\/private\/[^/]+$/.test(pathname)) return "/__sporades/files/private/:id";
   if (method === "PUT" && /^\/__sporades\/uploads\/[^/]+$/.test(pathname)) return "/__sporades/uploads/:id";
   if (pathname.startsWith("/__sporades/auth/")) return "/__sporades/auth/*";
   return "/__unknown";

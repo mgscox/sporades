@@ -1429,6 +1429,7 @@ const RUN_LEXER_CENSUS = {
   // confirm it rather than assumed from the name.
   beginOAuthSignIn: "not a lexer: `--client-id`, `--client-secret`, `--client-json` in CLI hint strings",
   createSharedDatabaseAdapterMethods: "not a lexer: `sporades logs --json` in CLI hint strings",
+  sendFileHttpResponse: "not a lexer: `Content-Range: bytes */${size}` for an unsatisfiable File range",
   buildSmtpMessage: "not a lexer: `--${boundary}` MIME multipart delimiters",
   multipartParts: "not a lexer: `--${boundary}` HTTP multipart delimiters",
   isSensitiveLogString: "not a lexer: the `-----BEGIN … PRIVATE KEY-----` PEM header pattern",

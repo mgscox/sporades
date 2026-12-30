@@ -798,7 +798,7 @@ export async function handleFileHttpRoute(database: LooseRecord, request: Incomi
   }
 
   const privateMatch = target.pathname.match(/^\/__sporades\/files\/private\/([^/]+)$/);
-  if (privateMatch && request.method === "GET") {
+  if (privateMatch && (request.method === "GET" || request.method === "HEAD")) {
     const token = request.headers["x-sporades-session-token"];
     const sessionToken = Array.isArray(token) ? token[0] : (token ?? null);
     const accessKeyPolicy = database.fileAccessKeyRead ?? null;
@@ -843,7 +843,7 @@ export async function handleFileHttpRoute(database: LooseRecord, request: Incomi
         writeNotFound(response);
         return true;
       }
-      await sendFileHttpResponse(database, response, row, { accessKey: admittedWithAccessKey });
+      await sendFileHttpResponse(database, request, response, row, { accessKey: admittedWithAccessKey });
       return true;
     } catch (error: any) {
       if (admittedWithAccessKey || error?.sporadesAccessKeyFailure) {
@@ -867,7 +867,7 @@ export async function handleFileHttpRoute(database: LooseRecord, request: Incomi
   }
 
   const publicMatch = target.pathname.match(/^\/__sporades\/files\/public\/([^/]+)$/);
-  if (publicMatch && request.method === "GET") {
+  if (publicMatch && (request.method === "GET" || request.method === "HEAD")) {
     const publicRow = await database.adapter.selectPublicFileRow(publicMatch[1]);
     if (
       !publicRow ||
@@ -880,7 +880,7 @@ export async function handleFileHttpRoute(database: LooseRecord, request: Incomi
       writeNotFound(response);
       return true;
     }
-    await sendFileHttpResponse(database, response, publicRow);
+    await sendFileHttpResponse(database, request, response, publicRow);
     return true;
   }
 
@@ -962,18 +962,69 @@ function writeNotFound(response: { writeHead: (arg0: number, arg1: { "content-ty
   response.end("Not found");
 }
 
-async function sendFileHttpResponse(database: LooseRecord, response: any, row: LooseRecord, options: { accessKey?: boolean } = {}) {
+async function sendFileHttpResponse(database: LooseRecord, request: IncomingMessage, response: any, row: LooseRecord, options: { accessKey?: boolean } = {}) {
   try {
-    const bytes = await traceRuntimeOperation("sporades.file.read", () => database.fileStorage.readFileVersion({ fileId: row.id, version: row.version }));
-    response.writeHead(200, {
+    const target = { fileId: row.id, version: row.version };
+    // Size and stream are both settled before any header is written, so missing bytes stay a 404.
+    const { size, range, stream } = await traceRuntimeOperation("sporades.file.read", async () => {
+      const { size } = await database.fileStorage.statFileVersion(target);
+      const range = requestedFileRange(request, size);
+      const stream = request.method === "HEAD" || range === "unsatisfiable"
+        ? null
+        : await database.fileStorage.openFileVersionStream({ ...target, ...(range ? { range } : {}) });
+      return { size, range, stream };
+    });
+    if (range === "unsatisfiable") {
+      response.writeHead(416, {
+        "accept-ranges": "bytes",
+        "content-range": `bytes */${size}`,
+        "content-length": 0,
+        "cache-control": "private, no-store",
+        ...(options.accessKey ? { pragma: "no-cache" } : {}),
+      });
+      response.end();
+      return;
+    }
+    response.writeHead(range ? 206 : 200, {
       "content-type": contentTypeForFile(row.type),
+      "content-length": range ? range.end - range.start + 1 : size,
+      "accept-ranges": "bytes",
+      ...(range ? { "content-range": `bytes ${range.start}-${range.end}/${size}` } : {}),
       "cache-control": options.accessKey ? "private, no-store" : "private, max-age=31536000, immutable",
       ...(options.accessKey ? { pragma: "no-cache" } : {}),
     });
-    response.end(bytes);
+    if (!stream) {
+      response.end();
+      return;
+    }
+    // `pipeline` owns the File stream: it propagates backpressure and destroys it on disconnect.
+    const { pipeline } = await import("node:stream/promises");
+    await pipeline(stream, response);
   } catch {
-    writeNotFound(response);
+    if (!response.headersSent && !response.writableEnded) writeNotFound(response);
+    else response.destroy?.();
   }
+}
+
+/**
+ * The single RFC 9110 byte range to serve, `null` for the whole File, or `"unsatisfiable"`.
+ * Range applies to GET only. Malformed and multi-range headers are ignored, as the RFC permits.
+ * This route emits no ETag or Last-Modified, so no If-Range validator can match: send the whole File.
+ */
+function requestedFileRange(request: IncomingMessage, size: number): { start: number; end: number } | "unsatisfiable" | null {
+  if (request.method !== "GET" || request.headers["if-range"] !== undefined) return null;
+  const match = /^bytes=[ \t]*(\d*)-(\d*)[ \t]*$/i.exec(request.headers.range ?? "");
+  if (!match || (match[1] === "" && match[2] === "")) return null;
+  if (match[1] === "") {
+    const suffixLength = Number(match[2]);
+    if (suffixLength === 0) return "unsatisfiable";
+    // An empty File satisfies any suffix, but Content-Range cannot describe zero bytes.
+    return size === 0 ? null : { start: Math.max(0, size - suffixLength), end: size - 1 };
+  }
+  const start = Number(match[1]);
+  const end = match[2] === "" ? Infinity : Number(match[2]);
+  if (end < start) return null;
+  return start >= size ? "unsatisfiable" : { start, end: Math.min(end, size - 1) };
 }
 
 export async function writeEndpointResult(database: LooseRecord, response: any, result: any, runtimeHeaders: LooseRecord = {}) {

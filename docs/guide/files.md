@@ -30,6 +30,9 @@ covers the complete workflow and access rules. Storage implementation is
 runtime plumbing; app code continues to use File references whether bytes live
 locally or in a configured service.
 
+File URLs support seeking, so an `<audio>` or `<video>` element can use one as its
+`src`. See [File read responses](../reference/files-and-realtime.md#file-read-responses).
+
 For storage service configuration, see [configuration](./configuration.md).
 
 ## Upload policy
