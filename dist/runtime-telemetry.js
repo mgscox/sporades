@@ -43,7 +43,7 @@ export function resolveTelemetryRoute(request, endpoints) {
         return custom.path;
     if (builtinRoutes.some(([routeMethod, routePath]) => routeMethod === method && routePath === pathname))
         return pathname;
-    if (method === "GET" && /^\/__sporades\/files\/private\/[^/]+$/.test(pathname))
+    if ((method === "GET" || method === "HEAD") && /^\/__sporades\/files\/private\/[^/]+$/.test(pathname))
         return "/__sporades/files/private/:id";
     if (method === "PUT" && /^\/__sporades\/uploads\/[^/]+$/.test(pathname))
         return "/__sporades/uploads/:id";

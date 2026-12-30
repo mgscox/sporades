@@ -91568,9 +91568,14 @@ function createLocalFileStorageAdapter({ storagePath }) {
       const { readFile: readFile17 } = await import("node:fs/promises");
       return await readFile17(localFileVersionPath(storagePath, fileId, version3));
     },
-    async openFileVersionStream({ fileId, version: version3 }) {
+    async statFileVersion({ fileId, version: version3 }) {
+      const { stat } = await import("node:fs/promises");
+      return { size: (await stat(localFileVersionPath(storagePath, fileId, version3))).size };
+    },
+    // `range` is inclusive at both ends and must lie within the stored bytes.
+    async openFileVersionStream({ fileId, version: version3, range }) {
       const { createReadStream: createReadStream2 } = await import("node:fs");
-      const stream = createReadStream2(localFileVersionPath(storagePath, fileId, version3));
+      const stream = createReadStream2(localFileVersionPath(storagePath, fileId, version3), range);
       await new Promise((resolve2, reject) => {
         const cleanup = () => {
           stream.removeListener("open", opened);
@@ -91689,10 +91694,29 @@ function createS3CompatibleFileStorageAdapter({
       }
       return result.body;
     },
-    async openFileVersionStream({ fileId, version: version3 }) {
+    async statFileVersion({ fileId, version: version3 }) {
+      const result = await s3Request(config, {
+        method: "HEAD",
+        key: s3ObjectKey(isolatedNamespace, fileId, version3)
+      });
+      if (result.statusCode === 404) {
+        throw s3ObjectNotFoundError();
+      }
+      if (result.statusCode < 200 || result.statusCode >= 300) {
+        throw new Error(`S3-compatible file stat failed with HTTP ${result.statusCode}.`);
+      }
+      const contentLength = result.headers["content-length"];
+      if (!/^\d+$/.test(contentLength ?? "")) {
+        throw new Error("S3-compatible file stat returned no object size.");
+      }
+      return { size: Number(contentLength) };
+    },
+    // `range` is inclusive at both ends and must lie within the stored bytes.
+    async openFileVersionStream({ fileId, version: version3, range }) {
       const response = await s3RequestStream(config, {
         method: "GET",
-        key: s3ObjectKey(isolatedNamespace, fileId, version3)
+        key: s3ObjectKey(isolatedNamespace, fileId, version3),
+        range
       });
       if (response.statusCode === 404) {
         response.resume();
@@ -91701,6 +91725,10 @@ function createS3CompatibleFileStorageAdapter({
       if ((response.statusCode ?? 0) < 200 || (response.statusCode ?? 0) >= 300) {
         response.resume();
         throw new Error(`S3-compatible file read failed with HTTP ${response.statusCode ?? 0}.`);
+      }
+      if (range && (response.statusCode !== 206 || !response.headers["content-range"]?.startsWith(`bytes ${range.start}-${range.end}/`))) {
+        response.destroy();
+        throw new Error("S3-compatible file storage did not return the requested byte range.");
       }
       return response;
     },
@@ -91789,7 +91817,7 @@ async function s3Request(config, { method, key = null, body = null }) {
     request.end();
   });
 }
-async function s3RequestStream(config, { method, key = null }) {
+async function s3RequestStream(config, { method, key = null, range }) {
   const endpoint = new URL(config.endpoint);
   const isHttps = endpoint.protocol === "https:";
   const transport = await (isHttps ? import("node:https") : import("node:http"));
@@ -91798,7 +91826,7 @@ async function s3RequestStream(config, { method, key = null }) {
   const date = amzDate.slice(0, 8);
   const pathname = s3CanonicalPath(endpoint.pathname, config.bucket, key);
   const payloadHash = s3Sha256Hex(payload);
-  const headers = s3SignedHeaders({ "host": endpoint.host, "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate });
+  const headers = s3SignedHeaders({ "host": endpoint.host, "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate, ...range ? { range: `bytes=${range.start}-${range.end}` } : {} });
   headers.authorization = s3Signature({ method, pathname, query: "", headers, payloadHash, accessKey: config.accessKey, secretKey: config.secretKey, region: config.region, date, amzDate });
   return await new Promise((resolve2, reject) => {
     const request = transport.request({ protocol: endpoint.protocol, hostname: endpoint.hostname, port: endpoint.port || void 0, method, path: `${pathname}${endpoint.search}`, headers: { ...headers, "content-length": 0 } }, resolve2);
@@ -91952,9 +91980,31 @@ function contentTypeForFile(type) {
     "image/gif",
     "image/webp",
     "image/avif",
-    "image/bmp"
+    "image/bmp",
+    "audio/mpeg",
+    "audio/mp4",
+    "audio/aac",
+    "audio/ogg",
+    "audio/wav",
+    "audio/flac",
+    "audio/webm",
+    "video/mp4",
+    "video/webm"
   ]);
-  return safeInlineTypes.has(normalized) ? normalized : "application/octet-stream";
+  const inlineTypeAliases = /* @__PURE__ */ new Map([
+    ["audio/mp3", "audio/mpeg"],
+    ["audio/m4a", "audio/mp4"],
+    ["audio/x-m4a", "audio/mp4"],
+    ["audio/x-aac", "audio/aac"],
+    ["audio/opus", "audio/ogg"],
+    ["audio/wave", "audio/wav"],
+    ["audio/x-wav", "audio/wav"],
+    ["audio/vnd.wave", "audio/wav"],
+    ["audio/x-flac", "audio/flac"],
+    ["video/x-m4v", "video/mp4"]
+  ]);
+  const inlineType = inlineTypeAliases.get(normalized) ?? normalized;
+  return safeInlineTypes.has(inlineType) ? inlineType : "application/octet-stream";
 }
 async function createPendingFileUpload(database, auth, message) {
   return traceRuntimeOperation("sporades.file.upload.prepare", () => createPendingFileUploadOperation(database, auth, message), (result) => result.ok ? "success" : "denied");
@@ -122918,7 +122968,7 @@ async function handleFileHttpRoute(database, request, response, websocketHub = n
     return true;
   }
   const privateMatch = target.pathname.match(/^\/__sporades\/files\/private\/([^/]+)$/);
-  if (privateMatch && request.method === "GET") {
+  if (privateMatch && (request.method === "GET" || request.method === "HEAD")) {
     const token = request.headers["x-sporades-session-token"];
     const sessionToken = Array.isArray(token) ? token[0] : token ?? null;
     const accessKeyPolicy = database.fileAccessKeyRead ?? null;
@@ -122962,7 +123012,7 @@ async function handleFileHttpRoute(database, request, response, websocketHub = n
         writeNotFound(response);
         return true;
       }
-      await sendFileHttpResponse(database, response, row, { accessKey: admittedWithAccessKey });
+      await sendFileHttpResponse(database, request, response, row, { accessKey: admittedWithAccessKey });
       return true;
     } catch (error) {
       if (admittedWithAccessKey || error?.sporadesAccessKeyFailure) {
@@ -122985,13 +123035,13 @@ async function handleFileHttpRoute(database, request, response, websocketHub = n
     }
   }
   const publicMatch = target.pathname.match(/^\/__sporades\/files\/public\/([^/]+)$/);
-  if (publicMatch && request.method === "GET") {
+  if (publicMatch && (request.method === "GET" || request.method === "HEAD")) {
     const publicRow = await database.adapter.selectPublicFileRow(publicMatch[1]);
     if (!publicRow || publicRow.revokedAt || publicRow.deletedAt || publicRow.expiresAt && Date.parse(publicRow.expiresAt) <= Date.now() || publicRow.publicVersion !== requestUrl.searchParams.get("v") || publicRow.publicVersion !== publicRow.version) {
       writeNotFound(response);
       return true;
     }
-    await sendFileHttpResponse(database, response, publicRow);
+    await sendFileHttpResponse(database, request, response, publicRow);
     return true;
   }
   return false;
@@ -123068,18 +123118,58 @@ function writeNotFound(response) {
   response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
   response.end("Not found");
 }
-async function sendFileHttpResponse(database, response, row, options = {}) {
+async function sendFileHttpResponse(database, request, response, row, options = {}) {
   try {
-    const bytes = await traceRuntimeOperation("sporades.file.read", () => database.fileStorage.readFileVersion({ fileId: row.id, version: row.version }));
-    response.writeHead(200, {
+    const target = { fileId: row.id, version: row.version };
+    const { size, range, stream } = await traceRuntimeOperation("sporades.file.read", async () => {
+      const { size: size2 } = await database.fileStorage.statFileVersion(target);
+      const range2 = requestedFileRange(request, size2);
+      const stream2 = request.method === "HEAD" || range2 === "unsatisfiable" ? null : await database.fileStorage.openFileVersionStream({ ...target, ...range2 ? { range: range2 } : {} });
+      return { size: size2, range: range2, stream: stream2 };
+    });
+    if (range === "unsatisfiable") {
+      response.writeHead(416, {
+        "accept-ranges": "bytes",
+        "content-range": `bytes */${size}`,
+        "content-length": 0,
+        "cache-control": "private, no-store",
+        ...options.accessKey ? { pragma: "no-cache" } : {}
+      });
+      response.end();
+      return;
+    }
+    response.writeHead(range ? 206 : 200, {
       "content-type": contentTypeForFile(row.type),
+      "content-length": range ? range.end - range.start + 1 : size,
+      "accept-ranges": "bytes",
+      ...range ? { "content-range": `bytes ${range.start}-${range.end}/${size}` } : {},
       "cache-control": options.accessKey ? "private, no-store" : "private, max-age=31536000, immutable",
       ...options.accessKey ? { pragma: "no-cache" } : {}
     });
-    response.end(bytes);
+    if (!stream) {
+      response.end();
+      return;
+    }
+    const { pipeline } = await import("node:stream/promises");
+    await pipeline(stream, response);
   } catch {
-    writeNotFound(response);
+    if (!response.headersSent && !response.writableEnded) writeNotFound(response);
+    else response.destroy?.();
   }
+}
+function requestedFileRange(request, size) {
+  if (request.method !== "GET" || request.headers["if-range"] !== void 0) return null;
+  const match = /^bytes=[ \t]*(\d*)-(\d*)[ \t]*$/i.exec(request.headers.range ?? "");
+  if (!match || match[1] === "" && match[2] === "") return null;
+  if (match[1] === "") {
+    const suffixLength = Number(match[2]);
+    if (suffixLength === 0) return "unsatisfiable";
+    return size === 0 ? null : { start: Math.max(0, size - suffixLength), end: size - 1 };
+  }
+  const start = Number(match[1]);
+  const end = match[2] === "" ? Infinity : Number(match[2]);
+  if (end < start) return null;
+  return start >= size ? "unsatisfiable" : { start, end: Math.min(end, size - 1) };
 }
 async function writeEndpointResult(database, response, result, runtimeHeaders = {}) {
   const attachment = consumeSealedEndpointFileAttachment(result);
@@ -148518,7 +148608,7 @@ function resolveTelemetryRoute(request, endpoints) {
   const custom = endpoints.find((endpoint) => endpoint.method === method && endpoint.path === pathname);
   if (custom && /^\/[a-zA-Z0-9/_%.:-]{0,120}$/.test(custom.path)) return custom.path;
   if (builtinRoutes.some(([routeMethod, routePath]) => routeMethod === method && routePath === pathname)) return pathname;
-  if (method === "GET" && /^\/__sporades\/files\/private\/[^/]+$/.test(pathname)) return "/__sporades/files/private/:id";
+  if ((method === "GET" || method === "HEAD") && /^\/__sporades\/files\/private\/[^/]+$/.test(pathname)) return "/__sporades/files/private/:id";
   if (method === "PUT" && /^\/__sporades\/uploads\/[^/]+$/.test(pathname)) return "/__sporades/uploads/:id";
   if (pathname.startsWith("/__sporades/auth/")) return "/__sporades/auth/*";
   return "/__unknown";

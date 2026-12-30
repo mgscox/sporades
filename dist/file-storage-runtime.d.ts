@@ -2,6 +2,10 @@ import type { IncomingMessage } from "node:http";
 type LooseRecord = Record<string, any>;
 type RuntimeConfig = LooseRecord;
 type RuntimeEnv = Record<string, string | undefined>;
+type FileByteRange = {
+    start: number;
+    end: number;
+};
 export declare function createRuntimeFileStorageAdapter({ config, databasePath, serviceEnv }: {
     config?: RuntimeConfig;
     databasePath: string;
@@ -22,9 +26,16 @@ export declare function createRuntimeFileStorageAdapter({ config, databasePath, 
         fileId: string;
         version: string | number;
     }): Promise<Buffer<ArrayBufferLike>>;
-    openFileVersionStream({ fileId, version }: {
+    statFileVersion({ fileId, version }: {
         fileId: string;
         version: string | number;
+    }): Promise<{
+        size: number;
+    }>;
+    openFileVersionStream({ fileId, version, range }: {
+        fileId: string;
+        version: string | number;
+        range?: FileByteRange;
     }): Promise<IncomingMessage>;
     deleteFileVersion({ fileId, version }: {
         fileId: string;
@@ -47,9 +58,16 @@ export declare function createRuntimeFileStorageAdapter({ config, databasePath, 
         fileId: string;
         version: string | number;
     }): Promise<NonSharedBuffer>;
-    openFileVersionStream({ fileId, version }: {
+    statFileVersion({ fileId, version }: {
         fileId: string;
         version: string | number;
+    }): Promise<{
+        size: number;
+    }>;
+    openFileVersionStream({ fileId, version, range }: {
+        fileId: string;
+        version: string | number;
+        range?: FileByteRange;
     }): Promise<import("fs").ReadStream>;
     deleteFileVersion({ fileId, version }: {
         fileId: string;
@@ -74,9 +92,16 @@ export declare function createLocalFileStorageAdapter({ storagePath }: {
         fileId: string;
         version: string | number;
     }): Promise<NonSharedBuffer>;
-    openFileVersionStream({ fileId, version }: {
+    statFileVersion({ fileId, version }: {
         fileId: string;
         version: string | number;
+    }): Promise<{
+        size: number;
+    }>;
+    openFileVersionStream({ fileId, version, range }: {
+        fileId: string;
+        version: string | number;
+        range?: FileByteRange;
     }): Promise<import("fs").ReadStream>;
     deleteFileVersion({ fileId, version }: {
         fileId: string;
@@ -110,9 +135,16 @@ export declare function createS3CompatibleFileStorageAdapter({ endpoint, bucket,
         fileId: string;
         version: string | number;
     }): Promise<Buffer<ArrayBufferLike>>;
-    openFileVersionStream({ fileId, version }: {
+    statFileVersion({ fileId, version }: {
         fileId: string;
         version: string | number;
+    }): Promise<{
+        size: number;
+    }>;
+    openFileVersionStream({ fileId, version, range }: {
+        fileId: string;
+        version: string | number;
+        range?: FileByteRange;
     }): Promise<IncomingMessage>;
     deleteFileVersion({ fileId, version }: {
         fileId: string;
