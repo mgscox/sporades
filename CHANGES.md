@@ -4,6 +4,10 @@
 
 Changes since v0.9.54.
 
+### 🐛 Bug Fixes
+
+- Fix the tests blocking the npm release and reuse unpublished versions (#430) (2142a6a1).
+
 ### 🔧 Improvements
 
 - Regenerate dist and bin [skip ci] (ec950aac).
