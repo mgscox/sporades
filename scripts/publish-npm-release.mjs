@@ -4,12 +4,21 @@ import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { parseNpmPackJson } from "./npm-pack-json.mjs";
 import { checkPublishedRelease } from "./check-npm-release.mjs";
+import { assertReleaseTagTargetsHead, remoteTagTarget } from "./package.mjs";
 
 const exec = promisify(execFile);
 const registry = "--registry=https://registry.npmjs.org";
 const runNpm = args => exec("npm", args, { maxBuffer: 10 * 1024 * 1024 });
 
-export async function publishNpmRelease(tag, packedJson, { run = runNpm, log = console.log } = {}) {
+// An unpublished version's tag may move when it is released again. A run that
+// tested the older commit must then stop rather than publish superseded code.
+export async function verifyRemoteTag(tag, { cwd = process.cwd() } = {}) {
+  const { stdout: head } = await exec("git", ["rev-parse", "HEAD"], { cwd });
+  const { stdout } = await exec("git", ["ls-remote", "--tags", "origin", `refs/tags/${tag}`, `refs/tags/${tag}^{}`], { cwd });
+  assertReleaseTagTargetsHead(tag, head, remoteTagTarget(tag, { code: 0, stdout }) ?? "");
+}
+
+export async function publishNpmRelease(tag, packedJson, { run = runNpm, log = console.log, verifyTag = verifyRemoteTag } = {}) {
   if (!/^v\d+\.\d+\.\d+$/.test(tag ?? "")) throw new Error("Expected a stable release tag.");
   const [artifact] = parseNpmPackJson(packedJson);
   if (!/^[a-zA-Z0-9._-]+\.tgz$/.test(artifact.filename)) throw new Error("Expected a local npm tarball filename.");
@@ -31,6 +40,7 @@ export async function publishNpmRelease(tag, packedJson, { run = runNpm, log = c
     log(`sporades@${tag.slice(1)} already matches the tested tarball and has provenance; skipping publication.`);
     return "already-published";
   }
+  await verifyTag(tag);
   const result = await run(["publish", `./${artifact.filename}`, "--access", "public", "--provenance", "--ignore-scripts", registry]);
   log(result.stdout.trim());
   return "published";

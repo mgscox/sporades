@@ -92,6 +92,7 @@ Atomically pushes the release commit and annotated vX.Y.Z tag before npm publish
 Requires the current branch to match its fetched upstream before publishing.
 Recovery from detached HEAD requires --branch; --remote is needed only when the remote is ambiguous.
 npm run release uses --ci-publish: pushes the release tag for GitHub Actions to test and publish, without local npm login.
+A version that was prepared but never reached npm is released again from the current branch instead of being bumped past.
 Default bump: --minor`;
 }
 
@@ -167,19 +168,35 @@ export function assertNpmAuthenticated(result) {
   return result.stdout.trim();
 }
 
-export function nextReleaseVersion(packageVersion, releaseType, publishedResult) {
+// A release attempt can fail after its version reached main but before npm. That
+// version is still unused, so the next release takes it instead of skipping it,
+// unless the requested bump of the last published version is higher.
+export function nextReleaseVersion(packageVersion, releaseType, publishedResult, packageVersionResult) {
   let releaseBase = packageVersion;
+  let latestPublished = null;
 
   if (publishedResult.code === 0) {
     const publishedVersion = publishedResult.stdout.trim();
     if (!/^(\d+)\.(\d+)\.(\d+)$/.test(publishedVersion)) {
       throw new Error(`npm reported a non-semver package version: ${publishedVersion || "(empty)"}`);
     }
+    latestPublished = publishedVersion;
     if (compareVersions(publishedVersion, packageVersion) > 0) {
       releaseBase = publishedVersion;
     }
   } else if (!isNotFoundResult(publishedResult)) {
     throw new Error(`Could not determine the current published package version: ${describeRegistryFailure(publishedResult)}`);
+  }
+
+  if (releaseBase === packageVersion && packageVersion !== latestPublished) {
+    if (isNotFoundResult(packageVersionResult)) {
+      const requested = latestPublished ? bumpVersion(latestPublished, releaseType) : packageVersion;
+      return compareVersions(requested, packageVersion) > 0 ? requested : packageVersion;
+    }
+    // Only an explicit E404 may lead to reuse; an outage must not look like an absent version.
+    if (packageVersionResult.code !== 0 || !packageVersionResult.stdout.trim()) {
+      throw new Error(`Could not determine whether ${packageVersion} was published: ${describeRegistryFailure(packageVersionResult)}`);
+    }
   }
 
   return bumpVersion(releaseBase, releaseType);
@@ -475,6 +492,26 @@ async function inspectLocalReleaseTag(releaseTag, head) {
   return true;
 }
 
+// Returns the remote tag object that an unpublished version's new release may
+// replace, or null if there is none. Anything but the tag its earlier
+// preparation made on main is left for a person to inspect.
+async function inspectUnpublishedReleaseTag(releaseTag, releaseUpstream, remoteTag) {
+  if (remoteTag.code === 2) return null;
+  const tagObject = remoteTag.stdout.trim().split(/\s+/)[0];
+  if (remoteTag.code !== 0 || !tagObject) {
+    throw new Error(`Could not check Git tag ${releaseTag} on ${releaseUpstream.remote}:\n${remoteTag.stderr.trim()}`);
+  }
+  const local = await runResult("git", ["rev-parse", "--verify", "--quiet", `refs/tags/${releaseTag}`]);
+  const type = await runResult("git", ["cat-file", "-t", tagObject]);
+  const subject = await runResult("git", ["log", "-1", "--pretty=%s", `${tagObject}^{commit}`]);
+  const onUpstream = await runResult("git", ["merge-base", "--is-ancestor", `${tagObject}^{commit}`, releaseUpstream.upstream]);
+  if (local.stdout.trim() !== tagObject || type.stdout.trim() !== "tag" ||
+      subject.stdout.trim() !== releaseCommitMessage(releaseTag) || onUpstream.code !== 0) {
+    throw new Error(`Git tag ${releaseTag} is not an unpublished release prepared on ${releaseUpstream.upstream}; inspect it before retrying.`);
+  }
+  return tagObject;
+}
+
 async function resumeRelease(packageJson, options) {
   const releaseTag = releaseTagForVersion(packageJson.version);
   const status = await run("git", ["status", "--porcelain=v1"], { captureStdout: true });
@@ -593,14 +630,16 @@ export async function packageForNpm(args = process.argv.slice(2), { commitTraile
   );
   assertSynchronizedUpstream(releaseUpstream.branch, releaseUpstream.upstream, divergence);
   const currentPublished = await runNpmRegistry(["view", packageJson.name, "version"]);
-  const nextVersion = nextReleaseVersion(packageJson.version, options.releaseType, currentPublished);
+  const packageVersionPublished = await runNpmRegistry(["view", `${packageJson.name}@${packageJson.version}`, "version", "--prefer-online"]);
+  const nextVersion = nextReleaseVersion(packageJson.version, options.releaseType, currentPublished, packageVersionPublished);
+  const reusesVersion = nextVersion === packageJson.version;
   const releaseTag = releaseTagForVersion(nextVersion);
 
-  console.log(`Packaging ${packageJson.name}@${nextVersion} with a ${options.releaseType} version bump...`);
+  console.log(reusesVersion
+    ? `Packaging ${packageJson.name}@${nextVersion} again: it was prepared but never published, so the version is not bumped...`
+    : `Packaging ${packageJson.name}@${nextVersion} with a ${options.releaseType} version bump...`);
   const published = await runNpmRegistry(["view", `${packageJson.name}@${nextVersion}`, "version"]);
   assertVersionNotPublished(packageJson.name, nextVersion, published);
-  const existingTag = await runResult("git", ["rev-parse", "--verify", "--quiet", `refs/tags/${releaseTag}`]);
-  assertReleaseTagAvailable(releaseTag, existingTag);
   const remoteTag = await runResult("git", [
     "ls-remote",
     "--exit-code",
@@ -608,7 +647,12 @@ export async function packageForNpm(args = process.argv.slice(2), { commitTraile
     releaseUpstream.remote,
     `refs/tags/${releaseTag}`,
   ]);
-  assertRemoteReleaseTagAvailable(releaseTag, releaseUpstream.remote, remoteTag);
+  const replacedTag = reusesVersion ? await inspectUnpublishedReleaseTag(releaseTag, releaseUpstream, remoteTag) : null;
+  if (!replacedTag) {
+    const existingTag = await runResult("git", ["rev-parse", "--verify", "--quiet", `refs/tags/${releaseTag}`]);
+    assertReleaseTagAvailable(releaseTag, existingTag);
+    assertRemoteReleaseTagAvailable(releaseTag, releaseUpstream.remote, remoteTag);
+  }
 
   await run("npm", ["run", "docs:api"]);
   await generateChanges({ releaseVersion: nextVersion });
@@ -618,14 +662,22 @@ export async function packageForNpm(args = process.argv.slice(2), { commitTraile
   await run("npm", ["run", "build"]);
   console.log("Rebuilt packaged files with baked CLI version.");
   await run("git", ["add", "--", "package.json", "package-lock.json", "CHANGES.md", "docs/api", "src/cli/cli-version.ts", "dist", "bin"]);
-  await run("git", ["commit", "--message", releaseCommitMessage(releaseTag), ...(commitTrailer ? ["--message", commitTrailer] : [])]);
+  // Releasing an unpublished version again may change no metadata, but still needs its own release commit.
+  await run("git", ["commit", ...(reusesVersion ? ["--allow-empty"] : []), "--message", releaseCommitMessage(releaseTag), ...(commitTrailer ? ["--message", commitTrailer] : [])]);
   const packOutput = await run("npm", ["pack", "--json"], { captureStdout: true });
   const artifact = parsePackedArtifact(packOutput);
   try {
-    await run("git", ["tag", "--annotate", releaseTag, "--message", releaseCommitMessage(releaseTag)]);
+    if (replacedTag) {
+      // The build takes minutes. Look again, so a tag never moves once its version is on npm.
+      assertVersionNotPublished(packageJson.name, nextVersion,
+        await runNpmRegistry(["view", `${packageJson.name}@${nextVersion}`, "version", "--prefer-online"]));
+    }
+    await run("git", ["tag", "--annotate", ...(replacedTag ? ["--force"] : []), releaseTag, "--message", releaseCommitMessage(releaseTag)]);
     await run("git", [
       "push",
       "--atomic",
+      // Replace only the exact tag inspected above. The branch push stays fast-forward only.
+      ...(replacedTag ? [`--force-with-lease=refs/tags/${releaseTag}:${replacedTag}`] : []),
       releaseUpstream.remote,
       `HEAD:${releaseUpstream.mergeRef}`,
       `refs/tags/${releaseTag}`,

@@ -64,14 +64,30 @@ test("package script bumps semver versions", () => {
   assert.equal(bumpVersion("1.2.3", "patch"), "1.2.4");
 });
 
+const onNpm = version => ({ code: 0, stdout: `${version}\n`, stderr: "" });
+const notOnNpm = { code: 1, stdout: "", stderr: "npm error code E404" };
+
 test("package script bumps from the newer published patch version", () => {
-  assert.equal(nextReleaseVersion("0.5.0", "patch", { code: 0, stdout: "0.5.1\n", stderr: "" }), "0.5.2");
-  assert.equal(nextReleaseVersion("0.6.0", "patch", { code: 0, stdout: "0.5.1\n", stderr: "" }), "0.6.1");
-  assert.equal(nextReleaseVersion("0.1.0", "patch", { code: 1, stdout: "", stderr: "npm error code E404" }), "0.1.1");
-  assert.throws(
-    () => nextReleaseVersion("0.5.0", "patch", { code: 1, stdout: "", stderr: "npm error code E401" }),
-    /Could not determine/,
-  );
+  assert.equal(nextReleaseVersion("0.5.1", "patch", onNpm("0.5.1"), onNpm("0.5.1")), "0.5.2");
+  assert.equal(nextReleaseVersion("0.5.0", "patch", onNpm("0.5.1"), onNpm("0.5.0")), "0.5.2");
+  assert.equal(nextReleaseVersion("0.5.0", "patch", onNpm("0.5.1"), notOnNpm), "0.5.2", "a skipped older version is not revived");
+  assert.equal(nextReleaseVersion("0.6.0", "patch", onNpm("0.5.1"), onNpm("0.6.0")), "0.6.1", "a published version is never reused, even when it is not npm's latest");
+  assert.throws(() => nextReleaseVersion("0.5.0", "patch", { code: 1, stdout: "", stderr: "npm error code E401" }, notOnNpm), /Could not determine/);
+});
+
+test("package script reuses a prepared version that never reached npm", () => {
+  for (const [prepared, bump, expected] of [
+    ["0.9.55", "patch", "0.9.55"],
+    ["0.9.56", "patch", "0.9.56"], // An earlier gap: never go back below main's version.
+    ["0.9.55", "minor", "0.10.0"], // The request asks for more than the failed release did.
+    ["0.9.55", "major", "1.0.0"],
+    ["0.10.0", "minor", "0.10.0"],
+    ["0.10.0", "patch", "0.10.0"], // The unreleased changes already needed a minor version.
+  ]) assert.equal(nextReleaseVersion(prepared, bump, onNpm("0.9.54"), notOnNpm), expected, `${prepared} ${bump}`);
+  assert.equal(nextReleaseVersion("0.1.0", "patch", notOnNpm, notOnNpm), "0.1.0");
+  for (const unclear of [{ code: 1, stdout: "", stderr: "npm error code E503" }, { code: null, signal: "SIGTERM", stdout: "", stderr: "", timedOut: true }, { code: 0, stdout: "", stderr: "" }]) {
+    assert.throws(() => nextReleaseVersion("0.9.55", "patch", onNpm("0.9.54"), unclear), /Could not determine whether 0\.9\.55 was published/);
+  }
 });
 
 test("package script writes the exact resolved version to both manifests", () => {
@@ -381,6 +397,23 @@ test("packaged release notes survive regeneration and the next release", async (
   assert.doesNotMatch(nextRelease, /## Unreleased/);
   const directRelease = await generateChanges({ ...nextOptions, releaseVersion: "0.9.37" });
   assert.equal(directRelease.trimEnd(), nextRelease.trimEnd());
+});
+
+test("releasing an unpublished version again replaces only that version's notes", async () => {
+  const next = await generateChanges({
+    baseline: { ref: "v0.9.35", label: "v0.9.35", kind: "tag" },
+    commits: [{ hash: "abc123", subject: "Fix the release tests" }, { hash: "def456", subject: "Release v0.9.36" }, { hash: "aaa111", subject: "Add streaming" }],
+    workingTreeChanges: [],
+    date: "2026-10-23",
+    releaseVersion: "0.9.36",
+    existing: "# Changes\n\n## v0.9.36 - 2026-10-22\n\nFailed attempt.\n\n### 🚀 Features\n\n- Add streaming (aaa111).\n\n## v0.9.35 - 2026-10-20\n\nPrevious release.\n",
+    write: false,
+  });
+  assert.equal(next.match(/## v0\.9\.36 /g).length, 1);
+  assert.match(next, /^# Changes\n\n## v0\.9\.36 - 2026-10-23\n\nChanges since v0\.9\.35\./);
+  assert.match(next, /Add streaming[\s\S]*Fix the release tests/);
+  assert.doesNotMatch(next, /Failed attempt|def456/);
+  assert.match(next, /\n\n## v0\.9\.35 - 2026-10-20\n\nPrevious release\.\n$/);
 });
 
 test("change generator preserves a versioned release section when adding Unreleased notes", () => {

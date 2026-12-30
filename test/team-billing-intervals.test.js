@@ -61,7 +61,7 @@ import { once } from 'node:events';
 import { createStripeTeamBillingFake } from 'sporades/testing/stripe';
 import { createStripeTeamBillingProvider } from '../dist/stripe-team-billing-provider.js';
 import { createStripeCallbackEndpoint } from '../dist/stripe-webhook-runtime.js';
-import { openDevDatabase, routeEndpoint, runCurrentUserJobWorker, createWebSocketHub } from '../dist/server-runtime-source.js';
+import { openDevDatabase, routeEndpoint, runCurrentUserJobWorker, createWebSocketHub, createControllableRuntimeClock } from '../dist/server-runtime-source.js';
 import { startTeamBillingCheckout, readCurrentUserTeamBilling, startTeamBillingPortal } from '../dist/team-billing-runtime.js';
 import { requestTeamBillingPlanTransition, repairTeamBillingDesiredState, stageTeamBillingMembershipChange } from '../dist/team-billing-management.js';
 
@@ -83,7 +83,10 @@ for (const billingMode of ["classic", "flexible"]) for (const [initial, currency
   }
   const config = { enabled: true, secretKeyEnv: 'STRIPE_SECRET_KEY', webhookSecretEnv: 'STRIPE_WEBHOOK_SECRET', publicOrigin: 'https://billing.example.test', callbackPath: '/stripe/webhook', tax: { enabled: false }, apiVersion: '2026-08-26.dahlia', livemode: false, requestTimeoutMs: 1000 };
   const env = { STRIPE_SECRET_KEY: 'sk_test_intervals', STRIPE_WEBHOOK_SECRET: 'whsec_intervals' };
-  const open = () => openDevDatabase(path.join(dir, 'data.db'), '', env, { name: 'intervals', auth: { providers: { anonymous: true, email: true } }, payments: { stripe: config } }, { name: 'intervals', schema: {}, teamBilling: d }, { createStripeCallbackEndpoint, createStripeTeamBillingProvider });
+  // Nothing fires this clock's timers except drain(), so an accepted request
+  // cannot reach the provider while the test is still arranging the next step.
+  const clock = createControllableRuntimeClock(new Date());
+  const open = () => openDevDatabase(path.join(dir, 'data.db'), '', env, { name: 'intervals', auth: { providers: { anonymous: true, email: true } }, payments: { stripe: config } }, { name: 'intervals', schema: {}, teamBilling: d }, { createStripeCallbackEndpoint, createStripeTeamBillingProvider, clock });
   let database = await open();
   const callback = createServer(async (req, res) => { try { if (!await routeEndpoint(database, req, res)) res.writeHead(404).end(); } catch { res.writeHead(500).end(); } });
   const hub = createWebSocketHub(() => database);
@@ -110,7 +113,8 @@ for (const billingMode of ["classic", "flexible"]) for (const [initial, currency
   database.adapter.prepare("INSERT INTO [sporades_teams] ([id], [name], [createdAt], [createdByUserId]) VALUES (?, 'Kitchen', ?, ?)").run(teamId, now, actor.userId);
   database.adapter.prepare("INSERT INTO [sporades_team_memberships] ([teamId], [userId], [role], [createdAt]) VALUES (?, ?, 'admin', ?)").run(teamId, actor.userId, now);
   const read = () => readCurrentUserTeamBilling(database, actor, teamId);
-  const drain = async () => { for (let i = 0; i < 10; i++) { await runCurrentUserJobWorker(database); await new Promise(r => setTimeout(r, 10)); } };
+  // Returns once every due Job, and any Job those Jobs dispatched, has finished.
+  const drain = async () => { await runCurrentUserJobWorker(database); await clock.runDueTimers(); };
   const deliver = async () => { assert.ok((await fake.events.deliver()).every(r => r.status === 200)); await drain(); };
   for (const interval of [undefined, 'week:1', 'year:01', null]) await assert.rejects(startTeamBillingCheckout(database, actor, teamId, randomUUID(), 'kitchen', interval), { code: 'TEAM_BILLING_DENIED' });
   for (const unsupported of ['nzd', 'USD', '', null, 1]) {

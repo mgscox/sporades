@@ -86,13 +86,13 @@ async function git(args, options = {}) {
   return stdout.trim();
 }
 
-async function getLatestReleaseTag() {
+async function getLatestReleaseTag(excludedTag) {
   const tags = await git(["tag", "--merged", "HEAD", "--sort=-creatordate"]);
   return tags
     .split("\n")
     .map((tag) => tag.trim())
     .filter(Boolean)
-    .find((tag) => /^v?\d+\.\d+\.\d+([.-].*)?$/.test(tag)) ?? null;
+    .find((tag) => tag !== excludedTag && /^v?\d+\.\d+\.\d+([.-].*)?$/.test(tag)) ?? null;
 }
 
 async function getLatestReleaseLikeCommit() {
@@ -115,8 +115,9 @@ async function getLatestReleaseLikeCommit() {
   return null;
 }
 
-async function getReleaseBaseline() {
-  const tag = await getLatestReleaseTag();
+async function getReleaseBaseline(releaseVersion) {
+  // Releasing an unpublished version again must not use its own earlier tag as the baseline.
+  const tag = await getLatestReleaseTag(releaseVersion && `v${releaseVersion}`);
   if (tag) {
     return { ref: tag, label: tag, kind: "tag" };
   }
@@ -292,14 +293,23 @@ export function upsertTopSection(existing, section) {
   return `${prefix}\n\n${section}${suffix ? `\n\n${suffix}` : ""}\n`;
 }
 
+// Drops the notes of an earlier attempt at the version being released.
+function withoutReleaseSection(existing, releaseVersion) {
+  const start = existing.indexOf(`\n## v${releaseVersion} - `);
+  if (start === -1) return existing;
+  const next = existing.indexOf("\n## ", start + 1);
+  return existing.slice(0, start) + (next === -1 ? "\n" : existing.slice(next));
+}
+
 export async function generateChanges(options = {}) {
-  const baseline = options.baseline ?? await getReleaseBaseline();
-  const commits = options.commits ?? await collectCommitsSince(baseline);
+  const baseline = options.baseline ?? await getReleaseBaseline(options.releaseVersion);
+  const commits = (options.commits ?? await collectCommitsSince(baseline))
+    .filter(({ subject }) => !options.releaseVersion || subject !== `Release v${options.releaseVersion}`);
   const workingTreeChanges = options.workingTreeChanges ?? await collectWorkingTreeChanges();
   const date = options.date ?? new Date().toISOString().slice(0, 10);
   const section = renderGeneratedSection({ date, baseline, commits, workingTreeChanges, releaseVersion: options.releaseVersion });
   const existing = options.existing ?? (existsSync(changesPath) ? await readFile(changesPath, "utf8") : "");
-  const next = upsertTopSection(existing, section);
+  const next = upsertTopSection(options.releaseVersion ? withoutReleaseSection(existing, options.releaseVersion) : existing, section);
 
   if (options.write !== false) {
     await writeFile(changesPath, next);

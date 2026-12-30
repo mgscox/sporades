@@ -59,7 +59,7 @@ export function findIssueRelease(issueNumber, bump, { cwd = process.cwd() } = {}
   if (!message.includes(trailer)) throw new Error("This issue already prepared a different bump; retry its original release tag.");
   const tag = /^Release (v\d+\.\d+\.\d+)\n/.exec(message)?.[1];
   if (!tag || git("cat-file", "-t", `refs/tags/${tag}`) !== "tag" || git("rev-parse", `refs/tags/${tag}^{commit}`) !== commit) {
-    throw new Error("The issue's release tag is missing or mismatched; inspect before retrying. Never move a published tag.");
+    throw new Error("The issue's release tag is missing or mismatched. A later request may have released this unpublished version again; otherwise inspect before retrying. Never move a published tag.");
   }
   return tag;
 }
@@ -79,7 +79,7 @@ export async function reportIssueRelease({ github, context, tag, prepareResult, 
   const version = /^v\d+\.\d+\.\d+$/.test(tag ?? "") ? tag.slice(1) : null;
   const body = success && version
     ? `Published Sporades ${version}: https://www.npmjs.com/package/sporades/v/${version}\n\nVerified release run: ${runUrl}`
-    : `Sporades release${version ? ` ${version}` : ""} failed or was cancelled (prepare: ${prepareResult}, publish: ${publishResult}). Inspect the run: ${runUrl}\n\nLeave this issue open. Retry the failed workflow using the same tag if preparation pushed it; never move a published tag. If source changes are required, merge the fix and request a new patch release in a new issue.`;
+    : `Sporades release${version ? ` ${version}` : ""} failed or was cancelled (prepare: ${prepareResult}, publish: ${publishResult}). Inspect the run: ${runUrl}\n\nLeave this issue open. For a transient failure, retry the failed workflow: it uses the same tag if preparation pushed it. If source changes are required, merge the fix and request the release again in a new issue, then close this one. A version that never reached npm is released again from main instead of being bumped, and the workflow moves its tag; never move the tag of a published version.`;
   await github.rest.issues.createComment({ ...context.repo, issue_number: context.payload.issue.number, body: `${body}\n\n${agentMarker}` });
   if (success && version) await github.rest.issues.update({ ...context.repo, issue_number: context.payload.issue.number, state: "closed" });
 }

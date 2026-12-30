@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { checkNpmRelease, checkPublishedRelease } from "../scripts/check-npm-release.mjs";
 import { assertCiPublishUpstream, parsePackageArgs, publishOrHandoff } from "../scripts/package.mjs";
 import { guardReleaseIssue, releaseIssueTrailer, findIssueRelease, reportIssueRelease } from "../scripts/issue-npm-release.mjs";
-import { publishNpmRelease } from "../scripts/publish-npm-release.mjs";
+import { publishNpmRelease, verifyRemoteTag } from "../scripts/publish-npm-release.mjs";
 
 const identity = { GIT_AUTHOR_NAME: "Release test", GIT_AUTHOR_EMAIL: "release@example.test", GIT_COMMITTER_NAME: "Release test", GIT_COMMITTER_EMAIL: "release@example.test" };
 const upstream = { branch: "main", mergeRef: "refs/heads/main" };
@@ -113,7 +113,9 @@ test("publish retries skip an existing matching version and fail closed for regi
     metadata = { name: "sporades", version: "1.2.3", dist: { integrity: "sha512-tested", attestations: { url: "https://registry.npmjs.org/attestation", provenance: { predicateType: "https://slsa.dev/provenance/v1" } } } };
     return { stdout: "+ sporades@1.2.3" };
   };
-  const options = { run, log: () => {} };
+  const options = { run, log: () => {}, verifyTag: async tag => { assert.equal(tag, "v1.2.3"); } };
+  await assert.rejects(publishNpmRelease("v1.2.3", pack, { ...options, verifyTag: async () => { throw new Error("tag moved"); } }), /tag moved/);
+  assert.equal(publishes, 0, "a run whose tag was moved to a newer commit must not publish");
   assert.equal(await publishNpmRelease("v1.2.3", pack, options), "published");
   assert.equal(await publishNpmRelease("v1.2.3", pack, options), "already-published");
   assert.equal(publishes, 1);
@@ -146,7 +148,7 @@ test("release validation rejects mismatched versions, forks, missing tags and no
   assert.throws(() => checkNpmRelease("v1.2.3", options), /checked-out/);
 });
 
-for (const [bump, version, entryPoint = "issue"] of [["patch", "0.9.42"], ["minor", "0.10.0"], ["major", "1.0.0"], ["patch", "0.9.42", "local"]]) test(`${entryPoint} ${bump} release preparation uses the shared packaging path`, async t => {
+async function releaseCheckout(t) {
   const cwd = await fixture(t, "0.9.41");
   // Copy the actual command into a test-owned repository. No real checkout or
   // registry is mutated. npm models preparation, while Git performs real pushes.
@@ -163,10 +165,35 @@ for (const [bump, version, entryPoint = "issue"] of [["patch", "0.9.42"], ["mino
   await mkdir(tools);
   const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
   await writeFile(path.join(tools, "git"), `#!/usr/bin/env node\nimport {spawnSync} from 'node:child_process';\nconst args=process.argv.slice(2); if(args.join(' ')==='remote get-url --push origin') console.log(${JSON.stringify(canonical)}); else {const r=spawnSync(${JSON.stringify(realGit)},args,{stdio:'inherit'});process.exit(r.status??1);}\n`);
-  await writeFile(path.join(tools, "npm"), `#!/usr/bin/env node\nconst args=process.argv.slice(2);\nif(args[0]==='whoami'||args[0]==='publish'){console.error('unexpected authentication or publish');process.exit(77);}\nif(args[0]==='view'){if(args[1]==='sporades')console.log('0.9.41');else {console.error('E404');process.exit(1);}}\nelse if(args[0]==='pack')console.log(JSON.stringify([{filename:'candidate.tgz',shasum:'a'.repeat(40),integrity:'sha512-test'}]));\nelse if(args[0]!=='run')process.exit(78);\n`);
+  // Published versions, oldest first. ON_NPM_PACK models what happens elsewhere while the release builds.
+  const registry = path.join(tools, "registry.json");
+  await writeFile(registry, JSON.stringify(["0.9.41"]));
+  await writeFile(path.join(tools, "npm"), `#!/usr/bin/env node
+import {execSync} from 'node:child_process';
+import {readFileSync} from 'node:fs';
+const args=process.argv.slice(2);
+if(args[0]==='whoami'||args[0]==='publish'){console.error('unexpected authentication or publish');process.exit(77);}
+if(args[0]==='view'){
+  const versions=JSON.parse(readFileSync(${JSON.stringify(registry)},'utf8')), wanted=args[1].split('@')[1];
+  if(!wanted)console.log(versions.at(-1));
+  else if(versions.includes(wanted))console.log(wanted);
+  else {console.error('E404');process.exit(1);}
+}
+else if(args[0]==='pack'){
+  if(process.env.ON_NPM_PACK)execSync(process.env.ON_NPM_PACK,{stdio:'ignore'});
+  console.log(JSON.stringify([{filename:'candidate.tgz',shasum:'a'.repeat(40),integrity:'sha512-test'}]));
+}
+else if(args[0]!=='run')process.exit(78);
+`);
   await writeFile(path.join(tools, "package.json"), '{"type":"module"}');
   await chmod(path.join(tools, "git"), 0o755); await chmod(path.join(tools, "npm"), 0o755);
-  const env = { ...process.env, ...identity, RELEASE_ISSUE: "987", RELEASE_BUMP: bump, GITHUB_OUTPUT: path.join(tools, "github-output"), PATH: `${tools}${path.delimiter}${process.env.PATH}` };
+  const env = { ...process.env, ...identity, GITHUB_OUTPUT: path.join(tools, "github-output"), PATH: `${tools}${path.delimiter}${process.env.PATH}` };
+  return { cwd, remote, registry, env };
+}
+
+for (const [bump, version, entryPoint = "issue"] of [["patch", "0.9.42"], ["minor", "0.10.0"], ["major", "1.0.0"], ["patch", "0.9.42", "local"]]) test(`${entryPoint} ${bump} release preparation uses the shared packaging path`, async t => {
+  const { cwd, remote, env } = await releaseCheckout(t);
+  Object.assign(env, { RELEASE_ISSUE: "987", RELEASE_BUMP: bump });
   const run = () => execFileSync(process.execPath, entryPoint === "issue" ? ["scripts/issue-npm-release.mjs"] : ["scripts/package.mjs", "--ci-publish", `--${bump}`], {
     cwd, encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -200,6 +227,89 @@ for (const [bump, version, entryPoint = "issue"] of [["patch", "0.9.42"], ["mino
   assert.throws(() => findIssueRelease(987, bump, { cwd }));
   git(cwd, "tag", "-a", `v${version}`, "-m", "Wrong target");
   assert.throws(() => findIssueRelease(987, bump, { cwd }), /missing or mismatched/);
+});
+
+test("a release that never reached npm is released again from main without a bump, and a published tag never moves", async t => {
+  const { cwd, remote, registry, env } = await releaseCheckout(t);
+  const release = (issue, extra = {}) => spawnSync(process.execPath, ["scripts/issue-npm-release.mjs"], {
+    cwd, encoding: "utf8", env: { ...env, RELEASE_ISSUE: String(issue), RELEASE_BUMP: "patch", ...extra },
+  });
+  const remoteRef = ref => git(cwd, "--git-dir", remote, "rev-parse", ref);
+  const remoteState = () => [remoteRef("refs/heads/main"), remoteRef("refs/tags/v0.9.42")];
+  const commit = subject => { git(cwd, "commit", "--allow-empty", "-m", subject); git(cwd, "push", "origin", "main"); };
+  const undoLocalRelease = () => { git(cwd, "reset", "--hard", "origin/main"); git(cwd, "fetch", "--tags", "--force", "origin"); };
+
+  const first = release(987);
+  assert.equal(first.status, 0, first.stderr);
+  const failedCommit = remoteRef("refs/tags/v0.9.42^{commit}");
+  commit("Fix the failing release tests");
+
+  // The registry is asked again after the build: publication meanwhile wins over the tag move.
+  const beforeRace = remoteState();
+  const publishMeanwhile = `printf '["0.9.41","0.9.42"]' > ${JSON.stringify(registry)}`;
+  const raced = release(988, { ON_NPM_PACK: publishMeanwhile });
+  assert.equal(raced.status, 1);
+  assert.match(raced.stderr, /sporades@0\.9\.42 already exists on npm/);
+  assert.deepEqual(remoteState(), beforeRace);
+  undoLocalRelease();
+  await writeFile(registry, JSON.stringify(["0.9.41"]));
+
+  // Another preparation replacing the tag meanwhile makes the whole atomic push fail.
+  const moved = release(988, { ON_NPM_PACK: `git --git-dir ${JSON.stringify(remote)} tag --force --annotate v0.9.42 --message other ${failedCommit}` });
+  assert.equal(moved.status, 1);
+  assert.match(moved.stderr, /rejected.*v0\.9\.42.*stale info/);
+  assert.notEqual(remoteRef("refs/tags/v0.9.42"), beforeRace[1], "the other preparation's tag stays");
+  assert.equal(remoteRef("refs/heads/main"), beforeRace[0], "main must not advance without its tag");
+  assert.equal(remoteRef("refs/tags/v0.9.42^{commit}"), failedCommit);
+  undoLocalRelease();
+
+  const second = release(988);
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /never published, so the version is not bumped/);
+  assert.match(second.stdout, /Prepared v0\.9\.42/);
+  const head = git(cwd, "rev-parse", "HEAD");
+  assert.notEqual(head, failedCommit);
+  assert.equal(remoteRef("refs/heads/main"), head);
+  assert.equal(remoteRef("refs/tags/v0.9.42^{commit}"), head);
+  git(cwd, "merge-base", "--is-ancestor", failedCommit, head);
+  assert.equal(checkNpmRelease("v0.9.42", { cwd, repository: "mgscox/sporades" }), "0.9.42");
+  await verifyRemoteTag("v0.9.42", { cwd });
+  git(cwd, "checkout", "--detach", failedCommit);
+  await assert.rejects(verifyRemoteTag("v0.9.42", { cwd }), /does not target/, "a late run of the failed release cannot publish");
+  git(cwd, "checkout", "main");
+  const changes = await readFile(path.join(cwd, "CHANGES.md"), "utf8");
+  assert.equal(changes.match(/## v0\.9\.42 /g).length, 1);
+  assert.match(changes, /Changes since v0\.9\.41\.[\s\S]*Fix the failing release tests/);
+  assert.doesNotMatch(changes, /Release v0\.9\.42/);
+  assert.equal(findIssueRelease(988, "patch", { cwd }), "v0.9.42");
+  assert.throws(() => findIssueRelease(987, "patch", { cwd }), /missing or mismatched/);
+
+  // With no change on main since the failure there is still a new release commit to tag.
+  const third = release(989);
+  assert.equal(third.status, 0, third.stderr);
+  assert.match(third.stdout, /Prepared v0\.9\.42/);
+
+  await writeFile(registry, JSON.stringify(["0.9.41", "0.9.42"]));
+  const published = remoteRef("refs/tags/v0.9.42");
+  commit("Next change");
+  const fourth = release(990);
+  assert.equal(fourth.status, 0, fourth.stderr);
+  assert.match(fourth.stdout, /Prepared v0\.9\.43/);
+  assert.equal(remoteRef("refs/tags/v0.9.42"), published);
+});
+
+test("an unpublished version's tag is not moved when it is not main's own release commit", async t => {
+  const { cwd, remote, env } = await releaseCheckout(t);
+  Object.assign(env, { RELEASE_ISSUE: "988", RELEASE_BUMP: "patch" });
+  for (const file of ["package.json", "package-lock.json"]) await writeFile(path.join(cwd, file), (await readFile(path.join(cwd, file), "utf8")).replaceAll("0.9.41", "0.9.42"));
+  git(cwd, "commit", "-am", "Hand-made version change");
+  git(cwd, "tag", "-a", "v0.9.42", "-m", "Release v0.9.42");
+  git(cwd, "push", "origin", "main", "v0.9.42");
+  const tag = git(cwd, "--git-dir", remote, "rev-parse", "refs/tags/v0.9.42");
+  const result = spawnSync(process.execPath, ["scripts/issue-npm-release.mjs"], { cwd, encoding: "utf8", env });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /not an unpublished release prepared on origin\/main/);
+  assert.equal(git(cwd, "--git-dir", remote, "rev-parse", "refs/tags/v0.9.42"), tag);
 });
 
 function issueEvent({ sender = "mgscox", label = "release:patch", state = "open", labels = [label], permission = "read" } = {}) {
@@ -259,6 +369,7 @@ test("release reporting closes only verified successes and comments failures wit
     await reportIssueRelease({ ...failure, tag: "v0.9.42", prepareResult, publishResult });
     assert.equal(failure.calls.length, 1);
     assert.match(failure.calls[0][1].body, /same tag/);
+    assert.match(failure.calls[0][1].body, /never reached npm is released again from main instead of being bumped/);
     assert.match(failure.calls[0][1].body, /actions\/runs\/12345/);
   }
   for (const bad of [0, -1, "987\nmalicious", undefined]) assert.throws(() => releaseIssueTrailer(bad, "patch"), /positive/);

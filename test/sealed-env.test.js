@@ -1,9 +1,9 @@
+import { getAvailablePort } from "./support/available-port.js";
 import { waitForHttp } from "./support/http-readiness.js";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -333,19 +333,6 @@ async function writePackage(projectDir, packageName, exports, files) {
     Object.entries(files).map(([name, contents]) => writeFile(path.join(packageDir, name), contents)),
   );
 }
-
-async function getAvailablePort() {
-  const server = createServer();
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const port = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
-
-
 
 async function stopChild(child) {
   if (child.exitCode !== null) {

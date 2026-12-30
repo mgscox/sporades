@@ -44,7 +44,7 @@ try {
   // Run the actual publication orchestration; only redirect its endpoint and
   // disable provenance, which requires real GitHub OIDC and cannot be emulated.
   const run = args => npm(args.map(arg => arg.startsWith("--registry=") ? `--registry=${registry}` : arg === "--provenance" ? "--provenance=false" : arg));
-  assert.equal(await publishNpmRelease("v99.0.0", pack, { run }), "published");
+  assert.equal(await publishNpmRelease("v99.0.0", pack, { run, verifyTag: async () => {} }), "published");
   const metadata = await (await fetch(`${registry}/sporades`)).json();
   assert.deepEqual(Object.keys(metadata.versions), ["99.0.0"]);
   assert.equal(metadata.versions["99.0.0"].dist.integrity, artifact.integrity);

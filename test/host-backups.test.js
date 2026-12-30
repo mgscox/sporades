@@ -300,7 +300,13 @@ test('S3 policy uses protected credentials, strips ambient overrides, and redact
     await writeFile(executable, `#!${process.execPath}\nconsole.error('explicit-secret private-key');process.exit(3);\n`, { mode: 0o755 });
     await assert.rejects(listHostBackups(p, h, 'source'), error => !/explicit-secret|private-key/.test(error.message) && /repository operation/.test(error.message));
     assert.equal((await hostBackupStatus(h, 'source')).stale, true);
-  } finally { process.env = before; }
+  } finally {
+    // Restore in place. Replacing process.env with a plain object detaches it from
+    // the real environment, and children spawned without an explicit env can then
+    // miss later changes such as the next test's PATH (seen on Node 24.24).
+    for (const key of Object.keys(process.env)) if (!(key in before)) delete process.env[key];
+    Object.assign(process.env, before);
+  }
 }));
 
 test('Host timer installation and disable are repeatable and write only to the selected unit directory', () => fixture(async dir => {
