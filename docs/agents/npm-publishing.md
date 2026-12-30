@@ -30,9 +30,10 @@ An administrator must first create these repository labels in GitHub's Labels UI
 | `ready-for-human` | Reserve the issue for human action (if not already present) |
 
 CI never creates labels. Use one issue per release and keep one release request
-active at a time, including manual tag pushes: preparation and publication each
-serialize their jobs with cancellation disabled, but publication order across
-multiple queued releases is not guaranteed. GitHub may replace an older pending
+active at a time, including manual tag pushes: preparation and publication share
+one serialized queue with cancellation disabled, so a tag never moves while a
+release is being published, but publication order across multiple queued
+releases is not guaranteed. GitHub may replace an older pending
 job if multiple requests queue. Only authorized issues enter the preparation
 queue, so unrelated or rejected label events cannot displace pending releases.
 Closed issues, conflicting labels, stale label events and unauthorized senders
