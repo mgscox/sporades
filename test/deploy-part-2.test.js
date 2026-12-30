@@ -455,27 +455,33 @@ test("ClamAV Container replacement proves authenticated runtime readiness before
     await declareClamavFileIngress(projectDir);
 
     const replacementDocker = await installFakeDocker(path.join(dir, "replacement"), "container-new-ready");
-    let requests = 0;
+    const probes = [];
     const server = createHttpServer(async (request, response) => {
-      requests += 1;
-      const calls = await replacementDocker.calls();
-      const runCall = firstDockerRunCall(calls);
-      const expectedToken = runCall.args.find((arg) => arg.startsWith("SPORADES_RUNTIME_PROBE_TOKEN=")).split("=")[1];
-      assert.equal(request.url, "/__sporades/health/runtime");
-      assert.equal(request.headers["x-sporades-host-probe"], expectedToken);
-      assert.equal(JSON.parse(await readFile(path.join(projectDir, ".sporades", "binding.json"), "utf8")).containerId, "container-old-ready");
-      response.writeHead(requests === 1 ? 503 : 200, { "content-type": "application/json" });
-      response.end(JSON.stringify(requests === 1
+      const runCall = firstDockerRunCall(await replacementDocker.calls());
+      const expectedToken = runCall?.args.find((arg) => arg.startsWith("SPORADES_RUNTIME_PROBE_TOKEN=")).split("=")[1];
+      // Loopback ports are recycled, so another test file still polling this port
+      // can reach this server. Only the candidate's token identifies its probe; a
+      // deploy that sends any other token gets this 404 and fails.
+      if (!expectedToken || request.headers["x-sporades-host-probe"] !== expectedToken) {
+        response.writeHead(404).end();
+        return;
+      }
+      const binding = JSON.parse(await readFile(path.join(projectDir, ".sporades", "binding.json"), "utf8"));
+      const first = probes.push({ url: request.url, containerId: binding.containerId }) === 1;
+      response.writeHead(first ? 503 : 200, { "content-type": "application/json" });
+      response.end(JSON.stringify(first
         ? { ok: false, data: { runtime: { ready: false }, checks: { sqlite: { ok: true }, fileStorage: { ok: true }, fileInspection: { ok: false } } }, error: null }
         : { ok: true, data: { runtime: { ready: true }, checks: { sqlite: { ok: true }, fileStorage: { ok: true }, fileInspection: { ok: true } } }, error: null }));
     });
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     try {
       const address = server.address();
+      assert.equal((await fetch(`http://127.0.0.1:${address.port}/`)).status, 404, "a stray request before docker run is not a readiness probe");
       await updateSporadesConfig(projectDir, (config) => { config.deploy = { ...(config.deploy ?? {}), port: address.port }; });
       const replacement = await runCli(["deploy", "--json"], { cwd: projectDir, env: replacementDocker.env });
       assert.equal(replacement.code, 0, `${replacement.stderr}\n${replacement.stdout}`);
-      assert.equal(requests, 2);
+      const probe = { url: "/__sporades/health/runtime", containerId: "container-old-ready" };
+      assert.deepEqual(probes, [probe, probe], "the old binding stays committed until the second probe succeeds");
       const calls = await replacementDocker.calls();
       const inspectIndex = calls.findIndex((call) => call.args[0] === "inspect" && call.args.includes("{{json .}}"));
       const cleanupIndex = calls.findIndex((call) => call.args[0] === "rm" && call.args[1]?.includes("rollback"));
