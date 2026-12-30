@@ -76,8 +76,10 @@ jobs:
     timeout-minutes: 30
     # Only authorized requests enter this queue. Unrelated/denied label events
     # cannot replace a pending release. Checkout occurs after acquiring the slot.
+    # Shared with publish: preparation re-uses a version that is not on npm and
+    # moves its tag, so it must not run while that version is being published.
     concurrency:
-      group: npm-release-prepare
+      group: npm-publish
       cancel-in-progress: false
     permissions:
       contents: write

@@ -390,6 +390,9 @@ test("publish.yml wires one publish job to tag and guarded issue preparation wit
   assert.match(job("prepare"), /guardReleaseIssue/);
   assert.match(job("prepare"), /node scripts\/issue-npm-release.mjs/);
   assert.match(job("prepare"), /contents: write/);
+  const queue = name => /concurrency:\n +group: (\S+)\n +cancel-in-progress: false/.exec(job(name))?.[1];
+  assert.ok(queue("publish"));
+  assert.equal(queue("prepare"), queue("publish"), "a tag may only move while nothing is being published");
   assert.match(job("publish"), /needs: \[guard, prepare\]/);
   assert.match(job("publish"), /always\(\) && !cancelled\(\)/);
   assert.match(job("publish"), /github.event_name == 'push'/);
