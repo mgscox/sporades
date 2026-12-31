@@ -634,6 +634,17 @@ const app = capsule({
   },
   files: {
     accessKeys: { read: { scopes: ["todos:read"] } },
+    afterRead: async (event, ctx) => {
+      const observed: publicServerApi.FileReadEvent = event;
+      const seconds: number = observed.response.range ? observed.response.range.end : observed.response.bytesSent;
+      ctx.log.info(event.file.path, event.access, event.request.headers["user-agent"], event.request.clientAddress, seconds);
+      // @ts-expect-error File read events are immutable.
+      event.response.bytesSent = 0;
+      // @ts-expect-error File read hooks have no database access.
+      ctx.db.todos.all();
+      // @ts-expect-error File read hooks have no Privileged access.
+      ctx.privileged.run({ reason: "no" }, async () => {});
+    },
     acl: {
       upload: async (ctx, meta) => {
         meta.name.toUpperCase();

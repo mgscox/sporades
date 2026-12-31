@@ -163,6 +163,7 @@ const MIGRATED_RUNTIME_MODULES = [
   // Admission generations carry their bounded validator and the shared no-follow
   // deployment-file reader into the Bundle. Include their private helpers too.
   { file: "admission-policy.js", atLeast: 8, sentinel: "condition" },
+  { file: "file-read-hook.js", atLeast: 3, sentinel: "carriesCredential" },
   { file: "client-address.js", atLeast: 4, sentinel: "parseAddress" },
   { file: "bounded-fixed-window.js", atLeast: 0, sentinel: "createBoundedFixedWindow" },
   { file: "admission-rate-limit.js", atLeast: 0, sentinel: "createAdmissionRateLimiter" },

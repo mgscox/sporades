@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- Add `files.afterRead`, a best-effort Capsule hook that receives metadata about
+  each File read response after it ends, including range, bytes sent and completion.
+
 ## v0.9.55 - 2026-12-30
 
 Changes since v0.9.54.

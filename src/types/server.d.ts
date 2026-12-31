@@ -219,8 +219,47 @@ export type EndpointActorMultipartIngressOptions<Schema extends SchemaDefinition
 export type EndpointCapsulePrincipalMultipartIngressOptions = EndpointMultipartIngressLimits & Readonly<{ claimAuthorities: readonly ["capsule-principal"]; admit?: never }>;
 /** One of the supported endpoint multipart ingress authority modes. */
 export type EndpointMultipartIngressOptions<Schema extends SchemaDefinition = SchemaDefinition> = EndpointActorMultipartIngressOptions<Schema> | EndpointCapsulePrincipalMultipartIngressOptions;
+/** How a File read was admitted: a public URL, the private route's session, or an Access key. */
+export type FileReadAccess = "public" | "private" | "access-key";
+/** Frozen, JSON-safe description of one File read response. It never includes bytes, storage paths or credentials. */
+export type FileReadEvent = Readonly<{
+  file: Readonly<AclStorageFileMetadata>;
+  access: FileReadAccess;
+  request: Readonly<{
+    method: "GET" | "HEAD";
+    /** Lower-cased names. Credential headers and every `x-sporades-*` header are removed. */
+    headers: Readonly<Record<string, string>>;
+    /** Canonical address authenticated by the Hosted proxy, otherwise absent. */
+    clientAddress?: string;
+  }>;
+  response: Readonly<{
+    status: 200 | 206 | 416;
+    /** Inclusive byte offsets of a 206, otherwise null. */
+    range: Readonly<{ start: number; end: number }> | null;
+    /** The Content-Length header. A HEAD response states the full size but sends no body. */
+    contentLength: number;
+    /** Body bytes handed to the connection. It does not prove that the client received or used them. */
+    bytesSent: number;
+    /** False when the client disconnected or the stream failed first. */
+    completed: boolean;
+  }>;
+  /** ISO timestamp. */
+  startedAt: string;
+  durationMs: number;
+}>;
+/** Actor-free context: no database, File, Privileged or auth access. */
+export type FileReadHookContext = Readonly<{
+  app: AppContext;
+  services: CapsuleServices;
+  env: Readonly<Record<string, string>>;
+  log: Readonly<Logger>;
+}>;
+/** Runs after a File read response ends. Best effort: at most once, unordered, not durable, and dropped while 8 calls are unsettled. */
+export type FileReadHook = (event: FileReadEvent, ctx: FileReadHookContext) => MaybePromise<void>;
 export type CapsuleFilesDefinition<Schema extends SchemaDefinition = SchemaDefinition> = {
   acl?: FileAclRules; accessKeys?: CapsuleFileAccessKeyPolicy;
+  /** Observes every 200, 206 and 416 from the public and private File routes. It cannot change or delay a response. */
+  afterRead?: FileReadHook;
   ingress?: { principalNamespaces: readonly string[]; admit(ctx: FileIngressAdmissionContext<Schema>, request: FileIngressAdmissionRequest): MaybePromise<FileIngressAdmissionDecision> };
 };
 

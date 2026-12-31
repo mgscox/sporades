@@ -24,6 +24,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { connect } from "node:net";
@@ -1398,11 +1399,24 @@ test("a generated server bundle permits owner recovery and bounds rotating-token
   }
 });
 
-test("a generated server bundle admits an explicitly scoped Access key to private File bytes", async () => {
+test("a generated server bundle admits an explicitly scoped Access key to private File bytes and reports the read to files.afterRead", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "sporades-bundle-access-key-file-"));
+  let reported;
+  const report = new Promise((resolve) => { reported = resolve; });
+  const receiver = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    response.end();
+    reported(JSON.parse(body));
+  });
   try {
+    receiver.listen(0, "127.0.0.1");
+    await once(receiver, "listening");
     const config = capsuleConfig();
-    const source = await buildBundle({ config, serverEnv: {}, serverSource: CAPSULE_SOURCE });
+    const serverSource = CAPSULE_SOURCE.replace("files: {", `files: {
+    afterRead: async (event) => { await fetch("http://127.0.0.1:${receiver.address().port}/", { method: "POST", body: JSON.stringify(event) }); },`);
+    const serverModuleSource = await bundleServerCapsuleModule({ serverSource, serverSourcePath: path.join(root, "server", "index.ts") });
+    const source = await buildBundle({ config, serverEnv: {}, serverSource, serverModuleSource });
     const dir = path.join(root, "graph");
     await mkdir(dir, { recursive: true });
     await writePublicTree(dir, "<!doctype html><html><body></body></html>");
@@ -1439,6 +1453,11 @@ test("a generated server bundle admits an explicitly scoped Access key to privat
       assert.equal(response.status, 200);
       assert.equal(await response.text(), "bundle bytes");
       assert.equal(response.headers.get("cache-control"), "private, no-store");
+      const event = await report;
+      assert.equal(event.file.path, "/bundle-private.txt");
+      assert.equal(event.access, "access-key");
+      assert.deepEqual(event.response, { status: 200, range: null, contentLength: 12, bytesSent: 12, completed: true });
+      assert.equal(JSON.stringify(event).includes(issued.data.token), false);
       const partial = await fetch(privateUrl, { headers: { authorization: `Bearer ${issued.data.token}`, range: "bytes=7-" } });
       assert.equal(partial.status, 206);
       assert.equal(partial.headers.get("content-range"), "bytes 7-11/12");
@@ -1456,6 +1475,8 @@ test("a generated server bundle admits an explicitly scoped Access key to privat
       await booted.stop();
     }
   } finally {
+    receiver.closeAllConnections();
+    receiver.close();
     await rm(root, { recursive: true, force: true });
   }
 });
