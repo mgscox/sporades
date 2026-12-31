@@ -1,2 +1,2 @@
-export declare const CLI_VERSION = "0.9.55";
+export declare const CLI_VERSION = "0.9.56";
 //# sourceMappingURL=cli-version.d.ts.map
