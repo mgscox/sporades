@@ -91,6 +91,7 @@
       "src/file-ingress-refusal.ts",
       "src/file-ingress-runtime.ts",
       "src/file-policy.ts",
+      "src/file-read-hook.ts",
       "src/file-storage-runtime.ts",
       "src/file-transaction.ts",
       "src/html.ts",
@@ -175,7 +176,7 @@
       "tsconfig.json",
       "tsconfig.runtime.json"
     ],
-    "digest": "1422e3875b639df0b3794a8f064864d98e7d843b8e5f6563d07a6468b9880031"
+    "digest": "c866b8637e6761b3a3c6850811d808781adcdeb88cb707855cdbf72c5198178d"
   },
   "outputs": {
     "files": [
@@ -509,6 +510,10 @@
       "dist/file-policy.d.ts.map",
       "dist/file-policy.js",
       "dist/file-policy.js.map",
+      "dist/file-read-hook.d.ts",
+      "dist/file-read-hook.d.ts.map",
+      "dist/file-read-hook.js",
+      "dist/file-read-hook.js.map",
       "dist/file-storage-runtime.d.ts",
       "dist/file-storage-runtime.d.ts.map",
       "dist/file-storage-runtime.js",
@@ -779,6 +784,6 @@
       "dist/user-preferences-runtime.js.map",
       "monitoring/trace/inventory-contract.mjs"
     ],
-    "digest": "8436f66f502a71153d56ee656da23955bdfb5d3ff9c2ad5f70e2cd36d6abccad"
+    "digest": "1265a4be905cb0e344df05388258f22d3ee4b5eac8f89d32a901061e1c08a9a3"
   }
 }

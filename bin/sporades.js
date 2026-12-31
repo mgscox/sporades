@@ -112086,11 +112086,11 @@ var Parse = class {
       }
     }
     if (!newStacks.length) {
-      let finished = stopped2 && findFinished(stopped2);
-      if (finished) {
+      let finished2 = stopped2 && findFinished(stopped2);
+      if (finished2) {
         if (verbose)
-          console.log("Finish with " + this.stackID(finished));
-        return this.stackToTree(finished);
+          console.log("Finish with " + this.stackID(finished2));
+        return this.stackToTree(finished2);
       }
       if (this.parser.strict) {
         if (verbose && stopped2)
@@ -112101,11 +112101,11 @@ var Parse = class {
         this.recovering = 5;
     }
     if (this.recovering && stopped2) {
-      let finished = this.stoppedAt != null && stopped2[0].pos > this.stoppedAt ? stopped2[0] : this.runRecovery(stopped2, stoppedTokens, newStacks);
-      if (finished) {
+      let finished2 = this.stoppedAt != null && stopped2[0].pos > this.stoppedAt ? stopped2[0] : this.runRecovery(stopped2, stoppedTokens, newStacks);
+      if (finished2) {
         if (verbose)
-          console.log("Force-finish " + this.stackID(finished));
-        return this.stackToTree(finished.forceAll());
+          console.log("Force-finish " + this.stackID(finished2));
+        return this.stackToTree(finished2.forceAll());
       }
     }
     if (this.recovering) {
@@ -112234,7 +112234,7 @@ var Parse = class {
     }
   }
   runRecovery(stacks, tokens, newStacks) {
-    let finished = null, restarted = false;
+    let finished2 = null, restarted = false;
     for (let i = 0; i < stacks.length; i++) {
       let stack = stacks[i], token = tokens[i << 1], tokenEnd = tokens[(i << 1) + 1];
       let base = verbose ? this.stackID(stack) + " -> " : "";
@@ -112273,11 +112273,11 @@ var Parse = class {
         if (verbose)
           console.log(base + this.stackID(stack) + ` (via recover-delete ${this.parser.getName(token)})`);
         pushStackDedup(stack, newStacks);
-      } else if (!finished || finished.score < force.score) {
-        finished = force;
+      } else if (!finished2 || finished2.score < force.score) {
+        finished2 = force;
       }
     }
-    return finished;
+    return finished2;
   }
   // Convert the stack's buffer to a syntax tree.
   stackToTree(stack) {
@@ -123012,7 +123012,7 @@ async function handleFileHttpRoute(database, request, response, websocketHub = n
         writeNotFound(response);
         return true;
       }
-      await sendFileHttpResponse(database, request, response, row, { accessKey: admittedWithAccessKey });
+      await sendFileHttpResponse(database, request, response, row, { access: admittedWithAccessKey ? "access-key" : "private" });
       return true;
     } catch (error) {
       if (admittedWithAccessKey || error?.sporadesAccessKeyFailure) {
@@ -123041,7 +123041,7 @@ async function handleFileHttpRoute(database, request, response, websocketHub = n
       writeNotFound(response);
       return true;
     }
-    await sendFileHttpResponse(database, request, response, publicRow);
+    await sendFileHttpResponse(database, request, response, publicRow, { access: "public" });
     return true;
   }
   return false;
@@ -123118,7 +123118,9 @@ function writeNotFound(response) {
   response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
   response.end("Not found");
 }
-async function sendFileHttpResponse(database, request, response, row, options = {}) {
+async function sendFileHttpResponse(database, request, response, row, options) {
+  const accessKey = options.access === "access-key";
+  const read = database.fileReadHook?.begin(request, row, options.access) ?? null;
   try {
     const target = { fileId: row.id, version: row.version };
     const { size, range, stream } = await traceRuntimeOperation("sporades.file.read", async () => {
@@ -123133,25 +123135,30 @@ async function sendFileHttpResponse(database, request, response, row, options = 
         "content-range": `bytes */${size}`,
         "content-length": 0,
         "cache-control": "private, no-store",
-        ...options.accessKey ? { pragma: "no-cache" } : {}
+        ...accessKey ? { pragma: "no-cache" } : {}
       });
+      read?.promised(response, { status: 416, range: null, contentLength: 0 });
       response.end();
       return;
     }
-    response.writeHead(range ? 206 : 200, {
+    const status = range ? 206 : 200;
+    const contentLength = range ? range.end - range.start + 1 : size;
+    response.writeHead(status, {
       "content-type": contentTypeForFile(row.type),
-      "content-length": range ? range.end - range.start + 1 : size,
+      "content-length": contentLength,
       "accept-ranges": "bytes",
       ...range ? { "content-range": `bytes ${range.start}-${range.end}/${size}` } : {},
-      "cache-control": options.accessKey ? "private, no-store" : "private, max-age=31536000, immutable",
-      ...options.accessKey ? { pragma: "no-cache" } : {}
+      "cache-control": accessKey ? "private, no-store" : "private, max-age=31536000, immutable",
+      ...accessKey ? { pragma: "no-cache" } : {}
     });
+    read?.promised(response, { status, range, contentLength });
     if (!stream) {
       response.end();
       return;
     }
     const { pipeline } = await import("node:stream/promises");
-    await pipeline(stream, response);
+    if (read) await pipeline(stream, read.count, response);
+    else await pipeline(stream, response);
   } catch {
     if (!response.headersSent && !response.writableEnded) writeNotFound(response);
     else response.destroy?.();
@@ -150655,6 +150662,95 @@ function sanitizeAccessKeyOperatorEnvelope(value, action, input, invalid4) {
   return { ok: false, data: null, error: canonicalError(value.error, invalid4) };
 }
 
+// src/file-read-hook.ts
+import { finished } from "node:stream";
+var FILE_READ_HOOK_MAX_IN_FLIGHT = 8;
+function createFileReadHook(database, handler, createContext) {
+  let inFlight = 0;
+  let saturated = false;
+  let context2;
+  const warn2 = (event, message, data2) => {
+    try {
+      void Promise.resolve(database().log?.emit?.({ category: "platform", event, level: "warn", message, data: data2 })).catch(() => {
+      });
+    } catch {
+    }
+  };
+  const invoke = async (event) => {
+    try {
+      await handler(event, context2 ??= createContext());
+    } catch (error) {
+      warn2("file.read_hook.failed", "File read hook failed.", { fileId: event.file.id, code: error?.code ?? null, message: error?.message ?? String(error) });
+    } finally {
+      inFlight -= 1;
+      if (inFlight === 0) saturated = false;
+    }
+  };
+  const dispatch = (buildEvent) => {
+    if (inFlight >= FILE_READ_HOOK_MAX_IN_FLIGHT) {
+      if (!saturated) warn2("file.read_hook.saturated", "File read hook is at its concurrency bound; events are being dropped.", { maxInFlight: FILE_READ_HOOK_MAX_IN_FLIGHT });
+      saturated = true;
+      return;
+    }
+    const event = buildEvent();
+    inFlight += 1;
+    setImmediate(() => {
+      void invoke(event);
+    });
+  };
+  return {
+    /** Start timing one admitted read. Nothing is reported unless `promised` follows. */
+    begin(request, row, access) {
+      const startedAt = (/* @__PURE__ */ new Date()).toISOString();
+      const started = performance.now();
+      let bytesSent = 0;
+      return {
+        /** Call once the response head is written: reports when the response finishes or is torn down. */
+        promised(response, promise) {
+          finished(response, (error) => {
+            try {
+              dispatch(() => fileReadEvent({
+                file: aclStorageMetadataFromFileRow(row),
+                access,
+                request: fileReadRequest(database(), request),
+                response: { ...promise, range: promise.range && { ...promise.range }, bytesSent, completed: !error },
+                startedAt,
+                durationMs: Math.round(performance.now() - started)
+              }));
+            } catch (failure3) {
+              warn2("file.read_hook.failed", "File read hook failed.", { fileId: row.id, code: failure3?.code ?? null, message: failure3?.message ?? String(failure3) });
+            }
+          });
+        },
+        /** Pipeline step. A chunk counts once the connection has accepted it and any backpressure has cleared. */
+        async *count(source) {
+          for await (const chunk of source) {
+            yield chunk;
+            bytesSent += chunk.length;
+          }
+        }
+      };
+    }
+  };
+}
+function fileReadRequest(database, request) {
+  const clientAddress = trustedClientAddress(database, request);
+  return {
+    method: request.method,
+    headers: Object.fromEntries(
+      Object.entries(request.headers).filter(([name2, value]) => value !== void 0 && !carriesCredential(name2.toLowerCase())).map(([name2, value]) => [name2.toLowerCase(), Array.isArray(value) ? value.join(", ") : value])
+    ),
+    ...clientAddress ? { clientAddress } : {}
+  };
+}
+function carriesCredential(name2) {
+  return name2.startsWith("x-sporades-") || isSensitiveLogKey(name2) || /(^|-)(?:auth|api-?key|access-?key|jwt)(-|$)/.test(name2);
+}
+function fileReadEvent(event) {
+  for (const part of [event.file, event.request.headers, event.request, event.response.range, event.response]) Object.freeze(part);
+  return Object.freeze(event);
+}
+
 // src/stripe-events-runtime.ts
 function deepFreezeVerifiedJson(value) {
   if (!value || typeof value !== "object" || Object.isFrozen(value)) return value;
@@ -150917,7 +151013,10 @@ async function openDevDatabase(databasePath, serverSource, serverEnv = {}, confi
   const teamApplicationRoles = normalizeTeamApplicationRoles(capsuleDefinition?.teams?.appRoles);
   const teamBillingDefinition = capsuleDefinition?.teamBilling === void 0 ? null : normalizeTeamBillingDefinition(capsuleDefinition.teamBilling);
   if (capsuleDefinition?.files !== void 0 && (!capsuleDefinition.files || typeof capsuleDefinition.files !== "object" || Array.isArray(capsuleDefinition.files))) {
-    throw commandError("Invalid Capsule Files declaration.", "Declare files as { acl?: { read?, publicUrl?, delete?, upload? } }.", "INVALID_FILE_ACL");
+    throw commandError("Invalid Capsule Files declaration.", "Declare files as { acl?: { read?, publicUrl?, delete?, upload? }, afterRead?: function }.", "INVALID_FILE_ACL");
+  }
+  if (capsuleDefinition?.files?.afterRead !== void 0 && typeof capsuleDefinition.files.afterRead !== "function") {
+    throw commandError("Invalid Capsule File read hook.", "Declare files.afterRead as a server function.", "INVALID_FILE_READ_HOOK");
   }
   const fileAcl = normalizeFileAcl(capsuleDefinition?.files?.acl);
   const path26 = await import("node:path");
@@ -151290,6 +151389,7 @@ async function openDevDatabase(databasePath, serverSource, serverEnv = {}, confi
       }
     } : void 0,
     fileAcl,
+    fileReadHook: capsuleDefinition?.files?.afterRead ? createFileReadHook(() => database, capsuleDefinition.files.afterRead.bind(capsuleDefinition.files), () => createFileReadHookContext(database)) : null,
     fileAccessKeyRead: capsuleDefinition?.files?.accessKeys?.read ? Object.freeze({ scopes: Object.freeze([...capsuleDefinition.files.accessKeys.read.scopes ?? []]) }) : null,
     securityPolicy: resolveRuntimeSecurityPolicy(config),
     fileStorage,
@@ -154266,6 +154366,14 @@ async function runSessionlessEndpoint(database, handler, requestUrl, request, re
     database.observability?.capture(error, "endpoint", void 0, { handler: handlerName });
     throw error;
   }
+}
+function createFileReadHookContext(database) {
+  return Object.freeze({
+    app: database.app,
+    services: database.services,
+    env: Object.freeze(Object.fromEntries(Object.entries(database.serverEnv ?? {}).filter(([, value]) => typeof value === "string"))),
+    log: Object.freeze(createEndpointLogger(database))
+  });
 }
 function createEndpointContext(database, endpointRequest, session, options = {}) {
   const auth = protectContextIdentity({ ...contextAuthIdentity(session.auth), ...endpointRequest.clientAddress ? { clientAddress: endpointRequest.clientAddress } : {} });

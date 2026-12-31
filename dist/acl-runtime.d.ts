@@ -178,6 +178,22 @@ export declare function applyReadAcl(database: any, table: LooseRecord, row: any
 export declare function filterRowsByReadAcl(database: any, table: any, rows: any[], context: any): any[] | Promise<any[]>;
 export declare const ACL_HELPER_STATE: unique symbol;
 export declare function bindPostgresAclDependencyLocking(database: LooseRecord, adapter: LooseRecord): void;
+export declare function aclStorageMetadataFromFileRow(row: LooseRecord): {
+    originalName: any;
+    owner: any;
+    ownerId: any;
+    status: any;
+    createdAt: any;
+    updatedAt: any;
+    deletedAt: any;
+    id: any;
+    bucket: any;
+    size: number;
+    type: any;
+    name: any;
+    path: any;
+    version: any;
+};
 export declare function emitAclDeniedLog(database: LooseRecord, details: LooseRecord): void;
 export declare function assertActivePrivilegedJobAccess(contextGetter: () => LooseRecord): void;
 export declare function drainPendingAclWrites(context: LooseRecord): Promise<void>;

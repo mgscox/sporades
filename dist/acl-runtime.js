@@ -1082,7 +1082,7 @@ function resolveAclStorageResource(resourceName) {
     }
     throw commandError("Unknown ACL storage resource.", "ACL storage helpers can inspect stable storage metadata resources such as files only.");
 }
-function aclStorageMetadataFromFileRow(row) {
+export function aclStorageMetadataFromFileRow(row) {
     const metadata = fileMetadataFromRow(row);
     return {
         ...metadata,

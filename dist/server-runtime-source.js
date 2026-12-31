@@ -75,6 +75,7 @@ import { deserializeFieldValue, deserializeRow, normalizeDateValue, serializeFie
 // `test/mail.test.js` — and reach them through the `export *` below rather than through a binding
 // here, so importing them would declare a name nothing in this file reads.
 import { applyReadAcl, assertActivePrivilegedJobAccess, bindPendingAclWrites, bindPostgresAclDependencyLocking, createPrivilegedAuditEmitter, createPrivilegedAuditEmissionPublicError, createPrivilegedFileApi, createPrivilegedRunAbortError, createPrivilegedRunAuditDetails, createPrivilegedRunPublicError, createPrivilegedScheduleApi, drainPendingAclWrites, emitAclDeniedLog, emitPrivilegedRunAudit, filterRowsByReadAcl, grantPrivilegedDbAccess, isPrivilegedAuditEmissionPublicError, normalizeFileAcl, normalizePrivilegedRunSignal, normalizeTableAcl, reindexPrivilegedAuditEventsAfterRollback, revokePrivilegedDbAccess, runTableWriteWithAcl, safePrivilegedAuditErrorCode, trackPendingAclWrite, } from "./acl-runtime.js";
+import { createFileReadHook } from "./file-read-hook.js";
 import { bindCurrentUserFileDeleteState, commitPendingCurrentUserFileByteDeletes, createPendingFileUpload, createPublicFileUrl, createRuntimeFileStorageAdapter, createCurrentUserFileApi, deletePrivateFile, drainCurrentUserFileOperations, dropPendingCurrentUserFileByteDeletes, revokeCurrentUserFileApi, getPrivateFileUrl, revokePublicFileUrl, } from "./file-storage-runtime.js";
 import { createEndpointIngressApi, drainIngressClaimAuditOutbox, finalizeEndpointIngressClaims, initializeClamavRuntime, recoverIngressClaimAuditOutbox, shutdownClamavRuntime, stageMultipartIngress, sweepExpiredFileIngress, validateMultipartIngressPolicy } from "./file-ingress-runtime.js";
 import { createEndpointFileResponseApi, isEndpointFileAttachmentResponse } from "./endpoint-file-response.js";
@@ -637,7 +638,10 @@ export async function openDevDatabase(databasePath, serverSource, serverEnv = {}
         ? null
         : normalizeTeamBillingDefinition(capsuleDefinition.teamBilling);
     if (capsuleDefinition?.files !== undefined && (!capsuleDefinition.files || typeof capsuleDefinition.files !== "object" || Array.isArray(capsuleDefinition.files))) {
-        throw commandError("Invalid Capsule Files declaration.", "Declare files as { acl?: { read?, publicUrl?, delete?, upload? } }.", "INVALID_FILE_ACL");
+        throw commandError("Invalid Capsule Files declaration.", "Declare files as { acl?: { read?, publicUrl?, delete?, upload? }, afterRead?: function }.", "INVALID_FILE_ACL");
+    }
+    if (capsuleDefinition?.files?.afterRead !== undefined && typeof capsuleDefinition.files.afterRead !== "function") {
+        throw commandError("Invalid Capsule File read hook.", "Declare files.afterRead as a server function.", "INVALID_FILE_READ_HOOK");
     }
     const fileAcl = normalizeFileAcl(capsuleDefinition?.files?.acl);
     const path = await import("node:path");
@@ -1018,6 +1022,9 @@ export async function openDevDatabase(databasePath, serverSource, serverEnv = {}
             }
             : undefined,
         fileAcl,
+        fileReadHook: capsuleDefinition?.files?.afterRead
+            ? createFileReadHook(() => database, capsuleDefinition.files.afterRead.bind(capsuleDefinition.files), () => createFileReadHookContext(database))
+            : null,
         fileAccessKeyRead: capsuleDefinition?.files?.accessKeys?.read
             ? Object.freeze({ scopes: Object.freeze([...(capsuleDefinition.files.accessKeys.read.scopes ?? [])]) })
             : null,
@@ -4357,6 +4364,16 @@ async function runSessionlessEndpoint(database, handler, requestUrl, request, re
         database.observability?.capture(error, "endpoint", undefined, { handler: handlerName });
         throw error;
     }
+}
+// Shared by every call, so it is frozen throughout. Like a sessionless endpoint it carries no actor,
+// database or File authority: the hook reports on a read that has already been admitted.
+function createFileReadHookContext(database) {
+    return Object.freeze({
+        app: database.app,
+        services: database.services,
+        env: Object.freeze(Object.fromEntries(Object.entries(database.serverEnv ?? {}).filter(([, value]) => typeof value === "string"))),
+        log: Object.freeze(createEndpointLogger(database)),
+    });
 }
 function createEndpointContext(database, endpointRequest, session, options = {}) {
     const auth = protectContextIdentity({ ...contextAuthIdentity(session.auth), ...(endpointRequest.clientAddress ? { clientAddress: endpointRequest.clientAddress } : {}) });
