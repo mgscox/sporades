@@ -33,6 +33,10 @@ locally or in a configured service.
 File URLs support seeking, so an `<audio>` or `<video>` element can use one as its
 `src`. See [File read responses](../reference/files-and-realtime.md#file-read-responses).
 
+To learn how Files are used, declare `files.afterRead`. It receives metadata about
+each File read response after it ends, including the bytes sent, and never delays
+the response. See [Observing File reads](../reference/files-and-realtime.md#observing-file-reads).
+
 For storage service configuration, see [configuration](./configuration.md).
 
 ## Upload policy

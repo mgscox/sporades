@@ -297,6 +297,63 @@ Common aliases map to these: for example `audio/mp3` is served as `audio/mpeg`,
 Uploads are still held in memory while they are received, up to
 `files.maxSizeBytes`.
 
+### Observing File reads
+
+Declare `files.afterRead` to be told about each File read response after it ends:
+
+```ts
+const listened = new Map<string, number>();
+
+export default capsule({
+  name: "podcast",
+  files: {
+    afterRead: (event) => {
+      if (event.request.method !== "GET" || !event.file.type.startsWith("audio/")) return;
+      listened.set(event.file.id, (listened.get(event.file.id) ?? 0) + event.response.bytesSent);
+    },
+  },
+});
+```
+
+The hook runs for every `200`, `206` and `416` from both File routes, for `GET`
+and `HEAD`, whether the response completed or not. Filtering belongs in the hook.
+A `404` reports nothing, so refused requests stay indistinguishable. Endpoint
+attachment responses are not reported.
+
+The event is frozen and JSON-safe:
+
+| Field | Meaning |
+| --- | --- |
+| `file` | The metadata a File ACL rule receives, never bytes or storage paths |
+| `access` | `public`, `private` (session) or `access-key` |
+| `request.method`, `request.headers` | Lower-cased header names. Credential headers, such as `Authorization` and `Cookie`, and every `x-sporades-*` header are removed |
+| `request.clientAddress` | The address authenticated by the Hosted proxy, otherwise absent |
+| `response.status`, `response.range` | `range` is `{ start, end }`, inclusive, for a `206` and otherwise `null` |
+| `response.contentLength` | The `Content-Length` sent. For `HEAD` it is the full size, although no body follows |
+| `response.bytesSent` | Body bytes handed to the connection |
+| `response.completed` | `false` when the client disconnected or the stream failed first |
+| `startedAt`, `durationMs` | ISO start time and elapsed milliseconds |
+
+`bytesSent` counts bytes that left the runtime, not bytes that were played.
+Proxies and players buffer ahead, caches answer without reaching the runtime, and
+one listener can make many overlapping range requests. Treat totals as estimates.
+
+The remaining headers and `clientAddress` can still identify a person. Store only
+what you need.
+
+The context holds only `app`, `env`, `services` and `log`. It has no actor,
+database, File or Privileged access. To persist totals, keep them in memory and
+store them from a [Schedule](./jobs-and-schedules.md).
+
+Delivery is best effort: at most once, in no guaranteed order, and not durable.
+The response never waits for the hook, and shutdown does not wait for calls in
+progress. A hook that throws or rejects is logged as `file.read_hook.failed` at
+`warn`. At most 8 calls may be unsettled at once; further events are dropped, not
+queued, and logged once as `file.read_hook.saturated` until every call has
+settled. A call that never settles holds its place, so give outbound requests a
+timeout. A declaration that is not a function stops startup with
+`INVALID_FILE_READ_HOOK`.
+
 ## App Messages
 
 Use app messages for ephemeral real-time events, such as typing indicators or

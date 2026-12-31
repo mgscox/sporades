@@ -843,7 +843,7 @@ export async function handleFileHttpRoute(database: LooseRecord, request: Incomi
         writeNotFound(response);
         return true;
       }
-      await sendFileHttpResponse(database, request, response, row, { accessKey: admittedWithAccessKey });
+      await sendFileHttpResponse(database, request, response, row, { access: admittedWithAccessKey ? "access-key" : "private" });
       return true;
     } catch (error: any) {
       if (admittedWithAccessKey || error?.sporadesAccessKeyFailure) {
@@ -880,7 +880,7 @@ export async function handleFileHttpRoute(database: LooseRecord, request: Incomi
       writeNotFound(response);
       return true;
     }
-    await sendFileHttpResponse(database, request, response, publicRow);
+    await sendFileHttpResponse(database, request, response, publicRow, { access: "public" });
     return true;
   }
 
@@ -962,7 +962,9 @@ function writeNotFound(response: { writeHead: (arg0: number, arg1: { "content-ty
   response.end("Not found");
 }
 
-async function sendFileHttpResponse(database: LooseRecord, request: IncomingMessage, response: any, row: LooseRecord, options: { accessKey?: boolean } = {}) {
+async function sendFileHttpResponse(database: LooseRecord, request: IncomingMessage, response: any, row: LooseRecord, options: { access: "public" | "private" | "access-key" }) {
+  const accessKey = options.access === "access-key";
+  const read = database.fileReadHook?.begin(request, row, options.access) ?? null;
   try {
     const target = { fileId: row.id, version: row.version };
     // Size and stream are both settled before any header is written, so missing bytes stay a 404.
@@ -980,26 +982,31 @@ async function sendFileHttpResponse(database: LooseRecord, request: IncomingMess
         "content-range": `bytes */${size}`,
         "content-length": 0,
         "cache-control": "private, no-store",
-        ...(options.accessKey ? { pragma: "no-cache" } : {}),
+        ...(accessKey ? { pragma: "no-cache" } : {}),
       });
+      read?.promised(response, { status: 416, range: null, contentLength: 0 });
       response.end();
       return;
     }
-    response.writeHead(range ? 206 : 200, {
+    const status = range ? 206 : 200;
+    const contentLength = range ? range.end - range.start + 1 : size;
+    response.writeHead(status, {
       "content-type": contentTypeForFile(row.type),
-      "content-length": range ? range.end - range.start + 1 : size,
+      "content-length": contentLength,
       "accept-ranges": "bytes",
       ...(range ? { "content-range": `bytes ${range.start}-${range.end}/${size}` } : {}),
-      "cache-control": options.accessKey ? "private, no-store" : "private, max-age=31536000, immutable",
-      ...(options.accessKey ? { pragma: "no-cache" } : {}),
+      "cache-control": accessKey ? "private, no-store" : "private, max-age=31536000, immutable",
+      ...(accessKey ? { pragma: "no-cache" } : {}),
     });
+    read?.promised(response, { status, range, contentLength });
     if (!stream) {
       response.end();
       return;
     }
     // `pipeline` owns the File stream: it propagates backpressure and destroys it on disconnect.
     const { pipeline } = await import("node:stream/promises");
-    await pipeline(stream, response);
+    if (read) await pipeline(stream, read.count, response);
+    else await pipeline(stream, response);
   } catch {
     if (!response.headersSent && !response.writableEnded) writeNotFound(response);
     else response.destroy?.();

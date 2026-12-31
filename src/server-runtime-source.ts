@@ -177,6 +177,7 @@ import {
   normalizeFileAcl, normalizePrivilegedRunSignal, normalizeTableAcl, reindexPrivilegedAuditEventsAfterRollback,
   revokePrivilegedDbAccess, runTableWriteWithAcl, safePrivilegedAuditErrorCode, trackPendingAclWrite,
 } from "./acl-runtime.js";
+import { createFileReadHook } from "./file-read-hook.js";
 import {
   bindCurrentUserFileDeleteState, checkRuntimeFileStorage, commitPendingCurrentUserFileByteDeletes, completePendingFileUpload, contentTypeForFile, createFileStorageTables,
   createPendingFileUpload, createPublicFileUrl, createRuntimeFileStorageAdapter,
@@ -774,7 +775,10 @@ export async function openDevDatabase(
     ? null
     : normalizeTeamBillingDefinition(capsuleDefinition.teamBilling);
   if (capsuleDefinition?.files !== undefined && (!capsuleDefinition.files || typeof capsuleDefinition.files !== "object" || Array.isArray(capsuleDefinition.files))) {
-    throw commandError("Invalid Capsule Files declaration.", "Declare files as { acl?: { read?, publicUrl?, delete?, upload? } }.", "INVALID_FILE_ACL");
+    throw commandError("Invalid Capsule Files declaration.", "Declare files as { acl?: { read?, publicUrl?, delete?, upload? }, afterRead?: function }.", "INVALID_FILE_ACL");
+  }
+  if (capsuleDefinition?.files?.afterRead !== undefined && typeof capsuleDefinition.files.afterRead !== "function") {
+    throw commandError("Invalid Capsule File read hook.", "Declare files.afterRead as a server function.", "INVALID_FILE_READ_HOOK");
   }
   const fileAcl = normalizeFileAcl(capsuleDefinition?.files?.acl);
   const path = await import("node:path");
@@ -1156,6 +1160,9 @@ export async function openDevDatabase(
       }
       : undefined,
     fileAcl,
+    fileReadHook: capsuleDefinition?.files?.afterRead
+      ? createFileReadHook(() => database, capsuleDefinition.files.afterRead.bind(capsuleDefinition.files), () => createFileReadHookContext(database))
+      : null,
     fileAccessKeyRead: capsuleDefinition?.files?.accessKeys?.read
       ? Object.freeze({ scopes: Object.freeze([...(capsuleDefinition.files.accessKeys.read.scopes ?? [])]) })
       : null,
@@ -4520,6 +4527,17 @@ async function runSessionlessEndpoint(database: LooseRecord, handler: Function, 
     database.observability?.capture(error, "endpoint", undefined, { handler: handlerName });
     throw error;
   }
+}
+
+// Shared by every call, so it is frozen throughout. Like a sessionless endpoint it carries no actor,
+// database or File authority: the hook reports on a read that has already been admitted.
+function createFileReadHookContext(database: LooseRecord) {
+  return Object.freeze({
+    app: database.app,
+    services: database.services,
+    env: Object.freeze(Object.fromEntries(Object.entries(database.serverEnv ?? {}).filter(([, value]) => typeof value === "string"))),
+    log: Object.freeze(createEndpointLogger(database)),
+  });
 }
 
 function createEndpointContext(database: LooseRecord, endpointRequest: LooseRecord, session: LooseRecord, options: LooseRecord = {}) {

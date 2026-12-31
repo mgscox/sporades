@@ -567,6 +567,10 @@ _Avoid_: File bucket, folder, directory
 A server-managed read URL record for a private uploaded file. It is explicit, has either a TTL or an explicit no-expiry setting, can be revoked before expiry, and does not change the file's private ownership.
 _Avoid_: public upload, permanent link, static file path
 
+**File read hook**:
+The Capsule's `files.afterRead` function, told about each File read response after it ends. It receives metadata without credentials and an actor-free context, never delays or changes the response, and is best effort: events may be dropped and are not stored.
+_Avoid_: download webhook, access log, visitor tracking
+
 ## Routing
 
 Sporades does not provide a router. The scaffold template includes a framework-appropriate router (e.g. React Router for React apps) as a template choice. Routing is not a Sporades concern.
